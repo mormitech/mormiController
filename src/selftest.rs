@@ -119,12 +119,19 @@ pub fn run() -> Result<(), String> {
     t.check("hook springs back", near(cursor(), anchor), format!("{:?}", cursor()));
     t.left(-1.0, 0.0);
     t.run(500);
+    let placed = cursor();
     t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.0);
-    t.run(30);
+    t.run(400); // with the stick still tilted
+    let ok = near(cursor(), placed) && cursor().0 < anchor.0 - 80.0 * scale && t.app.core.view() == View::Hidden;
+    t.check("letting go of the trigger keeps the place", ok, format!("{placed:?} -> {:?}", cursor()));
     t.left(0.0, 0.0);
     t.run(100);
-    let ok = cursor().0 < anchor.0 - 80.0 * scale && t.app.core.view() == View::Hidden;
-    t.check("letting go of the trigger keeps the place", ok, format!("{:?}", cursor()));
+    t.left(1.0, 0.0);
+    t.run(150);
+    t.left(0.0, 0.0);
+    t.run(100);
+    let ok = cursor().0 > placed.0 + 30.0;
+    t.check("a new push of the stick moves it again", ok, format!("{:?}", cursor()));
 
     // LT in the middle of a fast move, twice, without letting the stick rest in between
     for (turn, way) in [("up", -1.0), ("then down", 1.0)] {

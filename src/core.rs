@@ -89,6 +89,8 @@ pub fn group_at(stick: (f32, f32)) -> Option<usize> {
 }
 
 const DEADZONE: f32 = 0.15;
+/// Counts as let go. Wider than the dead zone, for worn sticks that do not quite centre.
+const REST: f32 = 0.25;
 const POINTER_SPEED: f32 = 1500.0; // px/s at full tilt and 100% display scale
 const SCROLL_SPEED: f32 = 18.0; // notches/s at full tilt
 const GYRO_SPEED: f32 = 700.0; // px per radian
@@ -167,6 +169,8 @@ pub struct Core {
     /// Exact pointer position, because the OS only keeps whole pixels.
     pos: Option<(f32, f32)>,
     hook: Option<Hook>,
+    /// A hook ended with the stick still tilted: it moves nothing until it is let go.
+    parked: bool,
     keyboard: bool,
     lt_down: bool,
     rt_down: bool,
@@ -299,9 +303,10 @@ impl Core {
     ) {
         if self.lt_down && !lt_was {
             self.hook = Some(Hook { anchor: pos, pos, depth: 0.0 });
-        } else if !self.lt_down {
-            self.hook = None; // the pointer stays where it is
+        } else if !self.lt_down && self.hook.take().is_some() {
+            self.parked = true; // the pointer stays where it is
         }
+        self.parked &= pad.ls.0.hypot(pad.ls.1) > REST;
 
         // move first, so that a click in the same tick lands on the new place
         let gyro_on = pad.buttons & btn::LB != 0;
@@ -320,7 +325,7 @@ impl Core {
             h.pos = (ease(h.pos.0, goal.0), ease(h.pos.1, goal.1));
             h.pos
         } else {
-            let v = curve(pad.ls, 2.0);
+            let v = if self.parked { (0.0, 0.0) } else { curve(pad.ls, 2.0) };
             let s = POINTER_SPEED * scale * dt;
             (pos.0 + v.0 * s + tilt.0, pos.1 + v.1 * s + tilt.1)
         };
@@ -423,6 +428,26 @@ mod tests {
             run(&mut c, Pad { ls: (0.17, 0.0), lt: 1.0, ..pad() }, 80, &mut at);
             assert!((at.0 - anchor.0).abs() <= 4.0, "{anchor:?} -> {at:?}");
         }
+    }
+
+    #[test]
+    fn after_a_hook_the_stick_has_to_be_let_go_first() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        let tilted = Pad { ls: (1.0, 0.0), ..pad() };
+        run(&mut c, Pad { lt: 1.0, ..tilted }, 80, &mut at);
+        let placed = at;
+        run(&mut c, tilted, 100, &mut at);
+        run(&mut c, Pad { ls: (0.0, -1.0), ..pad() }, 100, &mut at);
+        assert_eq!(at, placed, "still held, even in another direction");
+        // a new hook needs no rest, and parks the stick again
+        run(&mut c, Pad { lt: 1.0, ..tilted }, 80, &mut at);
+        assert_eq!(at, (placed.0 + 90.0, placed.1));
+        run(&mut c, tilted, 100, &mut at);
+        assert_eq!(at, (placed.0 + 90.0, placed.1));
+        // let go, though a worn stick stops short of the centre
+        run(&mut c, Pad { ls: (0.2, 0.0), ..pad() }, 2, &mut at);
+        run(&mut c, tilted, 10, &mut at);
+        assert!(at.0 > placed.0 + 150.0, "moves again: {at:?}");
     }
 
     #[test]

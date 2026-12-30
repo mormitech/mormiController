@@ -33,18 +33,10 @@ function Save-Screen($name) {
     $bmp.Save("$pwd\shots\$name.png")
   } catch { "no screenshot: $_" }
 }
-# With Task Manager (an administrator's window) in front, an ordinary program cannot move the
-# pointer. First without administrator rights, to be sure that this is the reason, then with.
+# with Task Manager in front: an administrator's window, which ignores ordinary programs
 Start-Process taskmgr
 Start-Sleep 3
 Save-Screen 'taskmgr'
-Set-Content "$env:TEMP\ordinary.cmd" "@`"$exe`" selftest > `"$env:TEMP\ordinary.txt`" 2>&1" -Encoding ascii
-runas /trustlevel:0x20000 "$env:TEMP\ordinary.cmd"
-Start-Sleep 14
-"--- without administrator rights, Task Manager open (failures expected):"
-Get-Content "$env:TEMP\ordinary.txt" -ErrorAction SilentlyContinue | Tee-Object shots\ordinary.txt
-Get-Process mormicontroller -ErrorAction SilentlyContinue | Stop-Process -Force
-"--- with administrator rights, Task Manager open:"
 $test = Start-Process $exe selftest -PassThru -RedirectStandardOutput shots\selftest.txt -RedirectStandardError shots\selftest-err.txt
 $null = $test.Handle # or the exit code gets lost
 for ($i = 0; -not $test.HasExited -and $i -lt 60; $i++) {
