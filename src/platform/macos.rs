@@ -221,6 +221,15 @@ pub fn init_menus(step: fn()) {
     CFRunLoop::get_current().add_timer(&timer, mode.as_concrete_TypeRef());
 }
 
+/// Is our program the active one? Not the same as `front`, which goes by windows: Finder can be
+/// active without any (self-test only).
+pub fn is_active() -> bool {
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        msg_send![app, isActive]
+    }
+}
+
 /// Opens a menu at the pointer; returns when it is closed (self-test only).
 pub fn open_test_menu() {
     #[repr(C)]
@@ -245,6 +254,9 @@ pub fn open_test_menu() {
         let _: () = msg_send![menu, release];
     }
 }
+
+/// Only Windows steers its own menus with the controller.
+pub fn own_controller(_on: bool) {}
 
 pub fn allowed(ask: bool) -> bool {
     unsafe { CGPreflightPostEventAccess() || (ask && CGRequestPostEventAccess()) }

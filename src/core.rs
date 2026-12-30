@@ -193,11 +193,9 @@ pub struct Core {
 
 impl Core {
     pub fn view(&self) -> View {
-        if self.switcher {
-            View::Hidden
-        } else if let Some(h) = &self.hook {
+        if let Some(h) = &self.hook {
             View::Hook { anchor: h.anchor }
-        } else if self.keyboard {
+        } else if self.keyboard && !self.switcher {
             View::Keyboard { group: self.group, shift: self.shift, symbols: self.symbols }
         } else {
             View::Hidden
@@ -249,13 +247,19 @@ impl Core {
         };
         self.pos = Some(pos);
 
-        // A or B on a stretched band cancels it: the pointer stays, and the stick has to be let
-        // go first. The button does nothing else then.
-        let cancel = pressed & (btn::A | btn::B);
-        if self.hook.is_some() && cancel != 0 && pad.ls.0.hypot(pad.ls.1) > REST {
-            self.hook = None;
-            self.parked = true;
-            pressed &= !cancel;
+        // On a stretched band B cancels: the pointer stays, and the stick has to be let go first.
+        // A ties the band to where the pointer is now, and the stick pulls on from there. The
+        // buttons do nothing else then.
+        if let Some(h) = &mut self.hook
+            && pad.ls.0.hypot(pad.ls.1) > REST
+        {
+            if pressed & btn::B != 0 {
+                self.hook = None;
+                self.parked = true;
+            } else if pressed & btn::A != 0 {
+                h.anchor = h.pos;
+            }
+            pressed &= !(btn::A | btn::B);
         }
         // it counts when it is let go, because Back + Start is something else
         if pressed & btn::BACK != 0 {
@@ -302,9 +306,9 @@ impl Core {
         }
 
         if self.switcher {
-            // the pointer and a left click work, nothing else
+            // the pointer, the hook and a left click work, nothing else
             let only = Pad { rs: (0.0, 0.0), ..*pad };
-            self.pointer_step(&only, 0, (true, rt_was), dt, pos, scale, &mut out);
+            self.pointer_step(&only, 0, (lt_was, rt_was), dt, pos, scale, &mut out);
             if self.closing.is_none() && pressed & btn::A != 0 {
                 self.closing = Some(0.0);
             } else if self.closing.is_none() && pressed & btn::B != 0 {
@@ -328,6 +332,7 @@ impl Core {
     }
 
     fn keyboard_step(&mut self, pad: &Pad, pressed: u32, rt_was: bool, dt: f32, out: &mut Vec<Action>) {
+        self.hook = None; // one from the switcher
         self.group = group_at(pad.ls);
         self.shift = self.lt_down;
         self.symbols = pad.buttons & btn::RB != 0;
@@ -511,23 +516,44 @@ mod tests {
     }
 
     #[test]
-    fn a_button_cancels_the_stretched_hook() {
-        for button in [btn::A, btn::B] {
-            let (mut c, mut at) = (Core::default(), (500.0, 500.0));
-            let pulled = Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() };
-            run(&mut c, pulled, 80, &mut at);
-            let placed = at;
-            let sent = run(&mut c, Pad { buttons: button, ..pulled }, 10, &mut at);
-            assert!(sent.is_empty(), "no Enter or Esc: {sent:?}");
-            run(&mut c, pulled, 50, &mut at);
-            assert_eq!((at, c.view()), (placed, View::Hidden), "LT and the stick still held");
-            run(&mut c, pad(), 2, &mut at);
-            run(&mut c, Pad { ls: (1.0, 0.0), ..pad() }, 10, &mut at);
-            assert!(at.0 > placed.0 + 50.0, "moves again");
-            // with nothing stretched the buttons keep their keys
-            run(&mut c, Pad { lt: 1.0, ..pad() }, 5, &mut at);
-            assert_eq!(run(&mut c, Pad { lt: 1.0, buttons: button, ..pad() }, 2, &mut at).len(), 1);
+    fn b_cancels_the_stretched_hook() {
+        let button = btn::B;
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        let pulled = Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() };
+        run(&mut c, pulled, 80, &mut at);
+        let placed = at;
+        let sent = run(&mut c, Pad { buttons: button, ..pulled }, 10, &mut at);
+        assert!(sent.is_empty(), "no Enter or Esc: {sent:?}");
+        run(&mut c, pulled, 50, &mut at);
+        assert_eq!((at, c.view()), (placed, View::Hidden), "LT and the stick still held");
+        run(&mut c, pad(), 2, &mut at);
+        run(&mut c, Pad { ls: (1.0, 0.0), ..pad() }, 10, &mut at);
+        assert!(at.0 > placed.0 + 50.0, "moves again");
+        // with nothing stretched the buttons keep their keys
+        run(&mut c, Pad { lt: 1.0, ..pad() }, 5, &mut at);
+        assert_eq!(run(&mut c, Pad { lt: 1.0, buttons: button, ..pad() }, 2, &mut at).len(), 1);
+    }
+
+    #[test]
+    fn a_moves_the_anchor_and_the_stick_pulls_on() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        let pulled = Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() };
+        run(&mut c, pulled, 80, &mut at);
+        assert_eq!(at, (590.0, 500.0));
+        for hop in 1..=2 {
+            let sent = run(&mut c, Pad { buttons: btn::A, ..pulled }, 80, &mut at);
+            assert!(sent.iter().all(|a| matches!(a, Action::MoveTo(..))), "no Enter: {sent:?}");
+            assert_eq!(at, (590.0 + 90.0 * hop as f32, 500.0), "one band further per press");
+            run(&mut c, pulled, 10, &mut at);
         }
+        // a new direction from there, and back to the new anchor
+        run(&mut c, Pad { ls: (0.0, 1.0), ..pulled }, 80, &mut at);
+        assert_eq!(at, (680.0, 590.0));
+        run(&mut c, Pad { ls: (0.0, 0.0), ..pulled }, 80, &mut at);
+        assert_eq!(at, (680.0, 500.0));
+        // nothing stretched: A is Enter
+        let sent = run(&mut c, Pad { ls: (0.0, 0.0), buttons: btn::A, ..pulled }, 2, &mut at);
+        assert_eq!(sent, [Action::Tap(Key::Enter)]);
     }
 
     #[test]
@@ -555,6 +581,18 @@ mod tests {
         assert_eq!(press(&mut c, btn::BACK), [open]);
         assert_eq!(c.release(&pad()).last(), Some(&close));
         assert_eq!(press(&mut c, btn::A), [Action::Tap(Key::Enter)]);
+        // the hook works in it, and then A and B are the hook's
+        assert_eq!(press(&mut c, btn::BACK), [open]);
+        let (mut at2, pulled) = ((500.0, 500.0), Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() });
+        run(&mut c, pulled, 80, &mut at2);
+        assert_eq!(at2, (590.0, 500.0));
+        run(&mut c, Pad { buttons: btn::A, ..pulled }, 80, &mut at2);
+        assert_eq!(at2, (680.0, 500.0));
+        run(&mut c, Pad { buttons: btn::B, ..pulled }, 80, &mut at2);
+        assert_eq!((at2, c.view(), c.switcher), ((680.0, 500.0), View::Hidden, true));
+        run(&mut c, pad(), 5, &mut at2);
+        assert_eq!(run(&mut c, Pad { buttons: btn::BACK, ..pad() }, 2, &mut at2), []);
+        assert_eq!(run(&mut c, pad(), 2, &mut at2), [close]);
         // a click on a window in it: the click first, Alt later
         assert_eq!(press(&mut c, btn::BACK), [open]);
         let mut sent = run(&mut c, Pad { rt: 1.0, ..pad() }, 5, &mut at);
