@@ -7,6 +7,7 @@ mod overlay;
 mod platform;
 mod selftest;
 mod tray;
+mod update;
 
 use crate::core::{Action, Core, Pad, View, btn};
 use detect::{Front, Inspector, Traits, Verdict};
@@ -267,11 +268,14 @@ fn run() -> Result<(), String> {
     let mut app = App::new(true)?;
     let allowed = platform::allowed(true);
     let mut tray = tray::Tray::new();
+    let updater = update::Updater::new();
     while !app.quit {
         app.tick();
         match tray.clicked() {
             Some(tray::Click::Pause) => app.toggle(),
             Some(tray::Click::Quit) => app.quit = true,
+            Some(tray::Click::Check) => updater.check(),
+            Some(tray::Click::Update) => updater.update(),
             None => {}
         }
         let reason = app.pause_reason();
@@ -281,6 +285,7 @@ fn run() -> Result<(), String> {
             None => app.pad.describe(),
         };
         tray.show(&status, reason.is_some());
+        tray.show_update(&updater.state());
     }
     app.let_go(&Pad::default());
     Ok(())
@@ -352,7 +357,18 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         None => start(),
         Some("--from-task") => run(),
-        Some("task") => platform::register(args.get(1).is_some_and(|a| a == "login")),
+        Some("task") => {
+            let keep = platform::login_start().unwrap_or(true);
+            platform::register(match args.get(1).map(String::as_str) {
+                Some("keep") => keep, // an update must not change what the user chose
+                what => what == Some("login"),
+            })
+        }
+        // for tests: what the update does once a version is chosen, or a setup file is there
+        Some("install") => update::install(args.get(1).map_or("", String::as_str)),
+        Some("run-setup") => platform::run_setup(args.get(1).map_or("", String::as_str).as_ref()).map(|_| {
+            std::thread::sleep(Duration::from_secs(60)); // the setup stops us
+        }),
         Some("probe") => probe(args.iter().any(|a| a == "--once")),
         Some("inspect") => {
             inspect(&args[1..]);

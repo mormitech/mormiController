@@ -133,6 +133,20 @@ pub fn run() -> Result<(), String> {
     let ok = cursor().0 > placed.0 + 30.0;
     t.check("a new push of the stick moves it again", ok, format!("{:?}", cursor()));
 
+    // B on a stretched band: the pointer stays, though LT and the stick are still held
+    t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1.0);
+    t.run(60);
+    t.left(-1.0, 0.0);
+    t.run(400);
+    let placed = cursor();
+    t.tap(SDL_GAMEPAD_BUTTON_EAST);
+    t.run(300);
+    let ok = near(cursor(), placed) && t.app.core.view() == View::Hidden;
+    t.check("B cancels the hook", ok, format!("{placed:?} -> {:?}", cursor()));
+    t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.0);
+    t.left(0.0, 0.0);
+    t.run(100);
+
     // LT in the middle of a fast move, twice, without letting the stick rest in between
     for (turn, way) in [("up", -1.0), ("then down", 1.0)] {
         t.left(0.0, way);
@@ -209,6 +223,26 @@ pub fn run() -> Result<(), String> {
         t.check("keyboard closes", t.app.core.view() == View::Hidden, String::new());
     } else {
         println!("skip typing: the test window did not get the focus");
+    }
+
+    #[cfg(windows)]
+    {
+        platform::press_start();
+        t.run(2500);
+        t.tap(SDL_GAMEPAD_BUTTON_LEFT_STICK);
+        t.left(0.0, -1.0);
+        t.run(1500); // time to look at it
+        let menu = platform::panel();
+        let place = t.app.overlay.keyboard_place();
+        let clear = menu.is_some_and(|m| place.x >= m.x + m.w || place.x + place.w <= m.x);
+        let show = |r: SDL_Rect| format!("{},{} {}x{}", r.x, r.y, r.w, r.h);
+        let detail = format!("menu {:?}, keyboard {}", menu.map(show), show(place));
+        t.check("keyboard is beside the Start menu", clear, detail);
+        t.left(0.0, 0.0);
+        t.run(100);
+        t.tap(SDL_GAMEPAD_BUTTON_LEFT_STICK);
+        platform::press_start();
+        t.run(700);
     }
 
     // Back + Start pauses, and the pointer then stays put

@@ -3,7 +3,7 @@
 Use your computer with a game controller: move the pointer, click, scroll and type from the
 sofa. Free and open source, for **Windows, macOS and Linux**.
 
-Status: **0.2, a proof of concept.** There is a Windows installer; on macOS and Linux build it
+Status: **0.3, a proof of concept.** There is a Windows installer; on macOS and Linux build it
 yourself for now. See [PLAN.md](PLAN.md) for where this is going.
 
 ## Download
@@ -13,7 +13,8 @@ yourself for now. See [PLAN.md](PLAN.md) for where this is going.
 Run anyway. It asks for administrator rights once and then always runs with them, because Windows
 ignores input from ordinary programs while a window like Task Manager is in front.
 
-It then lives in the tray. Turn off Steam's own desktop controller layout, or both will move the
+It then lives in the tray, where the menu also has **Check for updates** and **Update**. It goes
+online only when you click one of those. Turn off Steam's own desktop controller layout, or both will move the
 pointer.
 
 ## Controls
@@ -35,7 +36,8 @@ Names as on an Xbox controller.
 
 **The hook.** Hold LT and the pointer is nailed down, with the left stick pulling it away on a
 rubber band. Let go of the stick and it springs back; let go of LT and it stays where it is, until you
-let the stick go and push it again. Near
+let the stick go and push it again. A or B while it is stretched cancels the hook: the pointer stays
+where it is, with the same rule for the stick. Near
 a straight line or a diagonal it locks on, so things line up. A small dot marks the spot. A light pull
 on LT gives a long band, a full pull a short and precise one.
 
@@ -54,6 +56,8 @@ controllers do not).
 ## Known limits
 
 * On Windows, UAC prompts and the login screen cannot be controlled.
+* Windows draws the Start menu and search above every ordinary window, so the keyboard moves beside
+  them, and gets smaller where there is little room.
 * Nothing can be configured yet, and there are no word suggestions.
 * Linux: X11 only, and the overlay has not been seen working yet.
 * It is tested with a virtual controller only, not yet with a real one or with real games.

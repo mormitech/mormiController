@@ -33,6 +33,10 @@ function Save-Screen($name) {
     $bmp.Save("$pwd\shots\$name.png")
   } catch { "no screenshot: $_" }
 }
+# room for the keyboard beside the Start menu, as on a usual screen
+Set-DisplayResolution -Width 1920 -Height 1080 -Force
+Start-Sleep 2
+
 # with Task Manager in front: an administrator's window, which ignores ordinary programs
 Start-Process taskmgr
 Start-Sleep 3
@@ -49,6 +53,33 @@ if ($test.ExitCode -ne 0) { throw "the self-test failed ($($test.ExitCode))" }
 
 # the resident program: stays up, runs only once, and costs next to nothing at rest
 Stop-Process -Name taskmgr -Force
+
+# an update from inside the running program: the installer it starts has to stop it, start the
+# new one, and leave "start at login" as the user set it (off here)
+& $exe task manual | Out-Null
+$a = New-ScheduledTaskAction -Execute $exe -Argument "run-setup `"$pwd\mormiController-windows-x64-setup.exe`""
+Set-ScheduledTask mormiController -Action $a | Out-Null
+Start-ScheduledTask mormiController
+for ($i = 0; $i -lt 30; $i++) {
+  Start-Sleep 1
+  $new = Get-CimInstance Win32_Process -Filter "Name='mormicontroller.exe'" | Where-Object CommandLine -like '*--from-task*'
+  if ($new) { break }
+}
+if (-not $new) { throw 'the update did not start the new version' }
+if ((Get-ScheduledTask mormiController).Triggers) { throw 'the update turned on starting at login' }
+"updated itself and started again after $i s"
+Stop-Process -Id $new.ProcessId -Force
+Start-Sleep 1
+
+# the real download, checked against its checksum (0.2.0 replaces this version for a moment)
+Start-Process $exe 'install', '0.2.0' -Wait -RedirectStandardError shots\install-err.txt
+Get-Content shots\install-err.txt
+for ($i = 0; $i -lt 30 -and (Get-Item $exe).VersionInfo.ProductVersion -notlike '0.2.0*'; $i++) { Start-Sleep 1 }
+"downloaded and installed: $((Get-Item $exe).VersionInfo.ProductVersion)"
+if ((Get-Item $exe).VersionInfo.ProductVersion -notlike '0.2.0*') { throw 'the download was not installed' }
+Start-Sleep 2
+Start-Process -Wait .\mormiController-windows-x64-setup.exe -ArgumentList $quiet
+
 Start-ScheduledTask mormiController # as at login
 Start-Sleep 4
 $first = Get-Process mormicontroller -ErrorAction SilentlyContinue

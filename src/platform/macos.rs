@@ -163,6 +163,26 @@ pub fn open_page(url: &std::ffi::CStr) {
     unsafe { sdl3_sys::misc::SDL_OpenURL(url.as_ptr()) };
 }
 
+pub const CURL: &str = "curl";
+/// There are no packages for this system yet: an update opens the download page.
+pub const CAN_UPDATE: bool = false;
+
+pub fn run_setup(_setup: &std::path::Path) -> Result<(), String> {
+    Err("only for Windows".into())
+}
+
+/// The answers are in the tray menu here.
+pub fn tell(_text: &str) {}
+
+pub fn ask(_text: &str) -> bool {
+    false
+}
+
+/// A part of the screen that covers our windows.
+pub fn panel() -> Option<sdl3_sys::rect::SDL_Rect> {
+    None
+}
+
 pub fn allowed(ask: bool) -> bool {
     unsafe { CGPreflightPostEventAccess() || (ask && CGRequestPostEventAccess()) }
 }
