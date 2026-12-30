@@ -244,15 +244,20 @@ fn display_at(p: (f32, f32)) -> (SDL_Rect, f32) {
     }
 }
 
-/// Only one may run: two would both move the pointer.
-fn only_one() -> Option<std::fs::File> {
-    let path = std::env::temp_dir().join("mormicontroller.lock");
-    let file = std::fs::File::options().create(true).append(true).open(path).ok()?;
-    file.try_lock().is_ok().then_some(file)
+/// Only one may run: two would both move the pointer. None when another one does.
+fn only_one(path: &std::path::Path) -> Option<Option<std::fs::File>> {
+    // Windows locks only what was opened for reading or writing: append is not enough
+    let options = std::fs::File::options().read(true).write(true).create(true).truncate(false).open(path);
+    let Ok(file) = options else { return Some(None) }; // cannot tell: better to run
+    match file.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => None,
+        _ => Some(Some(file)),
+    }
 }
 
 fn run() -> Result<(), String> {
-    let Some(_lock) = only_one() else { return Err("mormiController is already running".into()) };
+    let lock = std::env::temp_dir().join("mormicontroller.lock");
+    let Some(_lock) = only_one(&lock) else { return Err("mormiController is already running".into()) };
     let mut app = App::new(true)?;
     let allowed = platform::allowed(true);
     let mut tray = tray::Tray::new();
@@ -360,5 +365,19 @@ fn main() {
     if let Err(e) = result {
         eprintln!("{e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_one_runs() {
+        let path = std::env::temp_dir().join(format!("mormicontroller-test-{}.lock", std::process::id()));
+        let first = super::only_one(&path);
+        assert!(matches!(first, Some(Some(_))));
+        assert!(super::only_one(&path).is_none());
+        drop(first);
+        assert!(super::only_one(&path).is_some());
+        let _ = std::fs::remove_file(path);
     }
 }

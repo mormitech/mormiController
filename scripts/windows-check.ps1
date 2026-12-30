@@ -16,24 +16,29 @@ if ((Get-ItemProperty $run).mormiController -ne "`"$exe`"") { throw 'does not st
 "installed, starts at login"
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-$test = Start-Process $exe selftest -PassThru -RedirectStandardOutput shots\selftest.txt -RedirectStandardError shots\selftest-err.txt
-$null = $test.Handle # or the exit code gets lost
-for ($i = 0; -not $test.HasExited -and $i -lt 60; $i++) {
-  Start-Sleep -Milliseconds 700
+function Save-Screen($name) {
   $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
   try {
     [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-    $bmp.Save("$pwd\shots\{0:d2}.png" -f $i)
+    $bmp.Save("$pwd\shots\$name.png")
   } catch { "no screenshot: $_" }
+}
+$test = Start-Process $exe selftest -PassThru -RedirectStandardOutput shots\selftest.txt -RedirectStandardError shots\selftest-err.txt
+$null = $test.Handle # or the exit code gets lost
+for ($i = 0; -not $test.HasExited -and $i -lt 60; $i++) {
+  Start-Sleep -Milliseconds 700
+  Save-Screen ('{0:d2}' -f $i)
 }
 Get-Content shots\selftest.txt, shots\selftest-err.txt
 if (-not $test.HasExited) { $test.Kill(); throw 'the self-test hangs' }
 if ($test.ExitCode -ne 0) { throw "the self-test failed ($($test.ExitCode))" }
 
 # the resident program: stays up, runs only once, and costs next to nothing at rest
-$first = Start-Process $exe -PassThru
+$first = Start-Process $exe -PassThru -RedirectStandardError shots\run-err.txt
 Start-Sleep 4
+Get-Content shots\run-err.txt
+Save-Screen 'resident'
 if ($first.HasExited) { throw 'the program does not stay up' }
 $second = Start-Process $exe -PassThru
 if (-not $second.WaitForExit(5000)) { throw 'a second copy runs too' }

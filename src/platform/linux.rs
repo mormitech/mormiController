@@ -19,6 +19,17 @@ pub struct Output {
     x: RustConnection,
     root: Window,
     wheel: (f32, f32),
+    /// Spare keys that were given a character the layout does not have.
+    taught: Vec<u8>,
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        for code in &self.taught {
+            let _ = self.x.change_keyboard_mapping(1, *code, 2, &[0, 0]);
+        }
+        let _ = self.x.sync();
+    }
 }
 
 const SHIFT: u32 = 0xffe1;
@@ -27,7 +38,7 @@ impl Output {
     pub fn new() -> Result<Self, String> {
         let (x, screen) = x11rb::connect(None).map_err(|e| format!("no X11 display: {e}"))?;
         let root = x.setup().roots[screen].root;
-        Ok(Self { x, root, wheel: (0.0, 0.0) })
+        Ok(Self { x, root, wheel: (0.0, 0.0), taught: Vec::new() })
     }
 
     fn fake(&self, kind: u8, detail: u8, x: i16, y: i16) -> Res<()> {
@@ -41,7 +52,7 @@ impl Output {
     }
 
     /// Presses the key that makes `sym`; if the layout has none, a free key learns it first.
-    fn tap(&self, sym: u32) -> Res<()> {
+    fn tap(&mut self, sym: u32) -> Res<()> {
         let (min, max) = (self.x.setup().min_keycode, self.x.setup().max_keycode);
         let map = self.x.get_keyboard_mapping(min, max - min + 1)?.reply()?;
         let per = map.keysyms_per_keycode as usize;
@@ -53,16 +64,19 @@ impl Output {
         } else if let Some(c) = code_of(sym, 1) {
             (c, true)
         } else {
+            // the key keeps it until we quit: programs look keys up when they get to them, and
+            // a slow one would find it cleared already. The oldest goes when keys run out.
             let free = map.keysyms.chunks(per).rposition(|k| k.iter().all(|s| *s == 0));
-            let code = free.ok_or("no free key")? as u8 + min;
+            let code = match free {
+                Some(i) => i as u8 + min,
+                None if self.taught.is_empty() => return Err("no free key".into()),
+                None => self.taught.remove(0),
+            };
             self.x.change_keyboard_mapping(1, code, 2, &[sym, sym])?;
             self.x.sync()?;
+            self.taught.push(code);
             self.fake(KEY_PRESS_EVENT, code, 0, 0)?;
             self.fake(KEY_RELEASE_EVENT, code, 0, 0)?;
-            self.x.sync()?;
-            // programs look the key up when they get to it: give them time before clearing it
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            self.x.change_keyboard_mapping(1, code, 2, &[0, 0])?;
             return Ok(());
         };
         let shift_code = code_of(SHIFT, 0).filter(|_| shift);
