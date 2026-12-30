@@ -15,6 +15,19 @@ pub mod btn {
     pub const DOWN: u32 = 1 << 10;
     pub const LEFT: u32 = 1 << 11;
     pub const RIGHT: u32 = 1 << 12;
+    pub const RS: u32 = 1 << 13;
+}
+
+/// Modifier keys as bits.
+pub mod mods {
+    pub const CTRL: u8 = 1;
+    pub const SHIFT: u8 = 2;
+    /// Option on a Mac.
+    pub const ALT: u8 = 4;
+    /// The Windows key, Command on a Mac.
+    pub const SUPER: u8 = 8;
+    /// The one that goes with C for copying.
+    pub const MAIN: u8 = if cfg!(target_os = "macos") { SUPER } else { CTRL };
 }
 
 /// One reading of the controller. Sticks are -1..1 (y down), triggers 0..1, gyro in rad/s.
@@ -45,13 +58,41 @@ pub enum Key {
     Down,
     Left,
     Right,
+    Tab,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// F1 to F12
+    F(u8),
+}
+
+/// What can be done to the window in front.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowOp {
+    Minimize,
+    /// or back to its size
+    Maximize,
+    FullScreen,
+    Close,
+}
+
+/// The user's choices, from the tray menu.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Settings {
+    pub swap_triggers: bool,
+    /// A clicks, and the trigger that did does what A did.
+    pub swap_a: bool,
+    /// Pause with Back + right stick click, for those whose Back + Start does something else.
+    pub other_combo: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     MoveTo(f32, f32),
     Button(Mouse, bool),
-    /// Press and release. Only the switcher holds a key.
+    /// Press and release. Only `Mods` and the switcher hold a key.
     Tap(Key),
     Char(char),
     /// Wheel notches, fractions allowed; y up, x right.
@@ -59,6 +100,9 @@ pub enum Action {
     /// The system's window switcher. True: hold Alt (Command on a Mac) and press Tab. False:
     /// let go of it, which goes to the chosen window.
     Switcher(bool),
+    /// Hold or let go of modifier keys, around the keys and clicks they are for.
+    Mods(u8, bool),
+    Window(WindowOp),
 }
 
 /// What the overlay has to show.
@@ -66,13 +110,85 @@ pub enum Action {
 pub enum View {
     Hidden,
     Hook { anchor: (f32, f32) },
-    Keyboard { group: Option<usize>, shift: bool, symbols: bool },
+    Keyboard { group: Option<usize>, shift: bool, symbols: bool, swapped: bool },
+    /// Shortcuts; `once` and `locked` are the modifiers that are on.
+    Roster { group: Option<usize>, once: u8, locked: u8 },
+    /// The stick is tilted but does nothing until it is let go.
+    Frozen { at: (f32, f32) },
 }
 
 pub const GROUPS: usize = 8;
 /// Clockwise from the top; four characters each, in the order of `FACE`.
 const LETTERS: [&str; GROUPS] = ["abcd", "efgh", "ijkl", "mnop", "qrst", "uvwx", "yz,.", "?!'-"];
 const SYMBOLS: [&str; GROUPS] = ["áéíó", "öőúü", "ű123", "4567", "890@", "#/:;", "()\"_", "+=&%"];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Item {
+    Key(Key),
+    /// A letter with modifiers
+    Combo(char, u8),
+    Mod(u8),
+    Window(WindowOp),
+}
+
+const REDO: Item = if cfg!(target_os = "macos") {
+    Item::Combo('z', mods::MAIN | mods::SHIFT)
+} else {
+    Item::Combo('y', mods::MAIN)
+};
+const ALT_NAME: &str = if cfg!(target_os = "macos") { "Opt" } else { "Alt" };
+const SUPER_NAME: &str = if cfg!(target_os = "macos") {
+    "Command"
+} else if cfg!(windows) {
+    "Windows"
+} else {
+    "Super"
+};
+
+/// The shortcut roster: clockwise from the top, in the order of `FACE` (left, top, right, bottom).
+/// Long names have room at the top and at the bottom only.
+pub const ROSTER: [[(&str, Item); 4]; GROUPS] = [
+    [
+        ("Min", Item::Window(WindowOp::Minimize)),
+        ("Maximize", Item::Window(WindowOp::Maximize)),
+        ("Close", Item::Window(WindowOp::Close)),
+        ("Full screen", Item::Window(WindowOp::FullScreen)),
+    ],
+    [("F1", Item::Key(Key::F(1))), ("F2", Item::Key(Key::F(2))), ("F3", Item::Key(Key::F(3))), ("F4", Item::Key(Key::F(4)))],
+    [("F5", Item::Key(Key::F(5))), ("F6", Item::Key(Key::F(6))), ("F7", Item::Key(Key::F(7))), ("F8", Item::Key(Key::F(8)))],
+    [("F9", Item::Key(Key::F(9))), ("F10", Item::Key(Key::F(10))), ("F11", Item::Key(Key::F(11))), ("F12", Item::Key(Key::F(12)))],
+    [
+        ("Ctrl", Item::Mod(mods::CTRL)),
+        ("Shift", Item::Mod(mods::SHIFT)),
+        (ALT_NAME, Item::Mod(mods::ALT)),
+        (SUPER_NAME, Item::Mod(mods::SUPER)),
+    ],
+    [
+        ("Cut", Item::Combo('x', mods::MAIN)),
+        ("Copy", Item::Combo('c', mods::MAIN)),
+        ("Undo", Item::Combo('z', mods::MAIN)),
+        ("Paste", Item::Combo('v', mods::MAIN)),
+    ],
+    [
+        ("Tab", Item::Key(Key::Tab)),
+        ("Select all", Item::Combo('a', mods::MAIN)),
+        ("Del", Item::Key(Key::Delete)),
+        ("Redo", REDO),
+    ],
+    [
+        ("Home", Item::Key(Key::Home)),
+        ("Page up", Item::Key(Key::PageUp)),
+        ("End", Item::Key(Key::End)),
+        ("Page down", Item::Key(Key::PageDown)),
+    ],
+];
+
+/// The names of the modifiers in `bits`.
+pub fn mod_names(bits: u8) -> String {
+    let names = ROSTER[4].iter().filter(|(_, i)| matches!(i, Item::Mod(m) if m & bits != 0));
+    names.map(|(name, _)| *name).collect::<Vec<_>>().join(" + ")
+}
+
 /// Clockwise from the left, so a group reads like the buttons lie on the pad.
 pub const FACE: [u32; 4] = [btn::X, btn::Y, btn::B, btn::A];
 
@@ -105,6 +221,8 @@ const SPRING: f32 = 28.0; // how fast the band pulls, 1/s
 const LOCK_DEGREES: f32 = 6.0;
 /// Between the click or Esc and letting go of Alt: the switcher has to see them first.
 const SWITCHER_CLOSE: f32 = 0.15;
+/// A shorter press of LB with the keyboard open deletes; a longer one shows the roster.
+const TAP: f32 = 0.2;
 const REPEAT_DELAY: f32 = 0.4;
 const REPEAT_EVERY: f32 = 0.045;
 
@@ -140,6 +258,13 @@ struct Hook {
     pos: (f32, f32),
     /// Deepest trigger pull so far. Letting go must not change the band length on the way up.
     depth: f32,
+}
+
+/// LB is held.
+struct Roster {
+    held: f32,
+    /// The stick pointed at something, so this is not a tap.
+    used: bool,
 }
 
 #[derive(Default)]
@@ -182,6 +307,20 @@ pub struct Core {
     switcher: bool,
     /// The switcher closes when this has run out.
     closing: Option<f32>,
+    settings: Settings,
+    /// `settings` as applied to the pad in the last step (see `mapped`).
+    map: (bool, bool),
+    roster: Option<Roster>,
+    /// Modifiers for the next key or click only, and until they are switched off.
+    once: u8,
+    locked: u8,
+    /// Modifiers held down for a mouse button, and Ctrl for the wheel (zoom).
+    mouse_mods: u8,
+    wheel_ctrl: bool,
+    /// LT was pulled while the stick was frozen: the hook starts when the stick is let go.
+    lt_waits: bool,
+    /// X was pressed with the stick at rest and deletes.
+    erasing: bool,
     lt_down: bool,
     rt_down: bool,
     held: Vec<Mouse>,
@@ -195,11 +334,43 @@ impl Core {
     pub fn view(&self) -> View {
         if let Some(h) = &self.hook {
             View::Hook { anchor: h.anchor }
+        } else if self.roster.as_ref().is_some_and(|r| r.used || r.held > TAP || !self.keyboard) {
+            View::Roster { group: self.group, once: self.once, locked: self.locked }
         } else if self.keyboard && !self.switcher {
-            View::Keyboard { group: self.group, shift: self.shift, symbols: self.symbols }
+            View::Keyboard {
+                group: self.group,
+                shift: self.shift,
+                symbols: self.symbols,
+                swapped: self.settings.swap_triggers,
+            }
+        } else if let (true, Some(at)) = (self.parked, self.pos) {
+            View::Frozen { at }
         } else {
             View::Hidden
         }
+    }
+
+    pub fn configure(&mut self, settings: Settings) {
+        self.settings = settings;
+    }
+
+    /// Modifiers that wait for a key: for the next one only, and locked.
+    pub fn modifiers(&self) -> (u8, u8) {
+        (self.once, self.locked)
+    }
+
+    /// The pad as the settings want it. A stays what it is where it stands for a letter.
+    fn mapped(&self, pad: &Pad, a_too: bool) -> Pad {
+        let mut p = *pad;
+        if self.settings.swap_triggers {
+            (p.lt, p.rt) = (p.rt, p.lt);
+        }
+        if a_too {
+            let pulled = p.rt > if self.prev & btn::A != 0 { RELEASE } else { PRESS };
+            p.rt = if p.buttons & btn::A != 0 { 1.0 } else { 0.0 };
+            p.buttons = p.buttons & !btn::A | if pulled { btn::A } else { 0 };
+        }
+        p
     }
 
     /// Lets go of everything, for pausing or a lost controller. Buttons that are down now do
@@ -209,7 +380,16 @@ impl Core {
         if self.switcher {
             out.extend([Action::Tap(Key::Escape), Action::Switcher(false)]);
         }
+        if self.mouse_mods != 0 {
+            out.push(Action::Mods(self.mouse_mods, false));
+        }
+        if self.wheel_ctrl {
+            out.push(Action::Mods(mods::CTRL, false));
+        }
+        let pad = self.mapped(pad, self.settings.swap_a);
         *self = Core {
+            settings: self.settings,
+            map: (self.settings.swap_triggers, self.settings.swap_a),
             prev: pad.buttons,
             lt_down: pad.lt > RELEASE,
             rt_down: pad.rt > RELEASE,
@@ -220,6 +400,11 @@ impl Core {
 
     fn mouse(&mut self, out: &mut Vec<Action>, m: Mouse, down: bool) {
         if down {
+            if self.held.is_empty() && self.once | self.locked != 0 {
+                self.mouse_mods = self.once | self.locked;
+                self.once = 0;
+                out.push(Action::Mods(self.mouse_mods, true));
+            }
             self.held.push(m);
         } else if let Some(i) = self.held.iter().position(|h| *h == m) {
             self.held.remove(i);
@@ -227,11 +412,36 @@ impl Core {
             return; // it was pressed before a pause: nothing to let go
         }
         out.push(Action::Button(m, down));
+        if self.held.is_empty() && self.mouse_mods != 0 {
+            out.push(Action::Mods(std::mem::take(&mut self.mouse_mods), false));
+        }
+    }
+
+    /// Sends a key or a character with the modifiers that are on.
+    fn press(&mut self, out: &mut Vec<Action>, what: Action) {
+        let with = std::mem::take(&mut self.once) | self.locked;
+        match what {
+            Action::Char(c) if with == mods::SHIFT => {
+                out.push(Action::Char(c.to_uppercase().next().unwrap_or(c)));
+            }
+            _ if with != 0 => out.extend([Action::Mods(with, true), what, Action::Mods(with, false)]),
+            _ => out.push(what),
+        }
     }
 
     /// One tick. `cursor` is where the OS says the pointer is, `scale` the display scale.
     pub fn step(&mut self, pad: &Pad, dt: f32, cursor: (f32, f32), scale: f32) -> Vec<Action> {
         let mut out = Vec::new();
+        let a_too = self.settings.swap_a && !self.keyboard && self.roster.is_none();
+        let pad = &self.mapped(pad, a_too);
+        let map = (self.settings.swap_triggers, a_too);
+        if map != std::mem::replace(&mut self.map, map) {
+            // what is down now was pressed as something else: it does not count as a press
+            self.prev |= pad.buttons;
+            self.lt_down |= pad.lt > PRESS;
+            self.rt_down |= pad.rt > PRESS;
+        }
+        let tilted = pad.ls.0.hypot(pad.ls.1) > REST;
         let mut pressed = pad.buttons & !self.prev;
         let released = self.prev & !pad.buttons;
         self.prev = pad.buttons;
@@ -251,7 +461,7 @@ impl Core {
         // A ties the band to where the pointer is now, and the stick pulls on from there. The
         // buttons do nothing else then.
         if let Some(h) = &mut self.hook
-            && pad.ls.0.hypot(pad.ls.1) > REST
+            && tilted
         {
             if pressed & btn::B != 0 {
                 self.hook = None;
@@ -260,24 +470,33 @@ impl Core {
                 h.anchor = h.pos;
             }
             pressed &= !(btn::A | btn::B);
+        } else if self.parked && tilted && !self.keyboard && self.roster.is_none() && pressed & btn::B != 0 {
+            // and B again gives the stick back at once
+            self.parked = false;
+            self.lt_waits = false;
+            pressed &= !btn::B;
         }
         // it counts when it is let go, because Back + Start is something else
         if pressed & btn::BACK != 0 {
             self.back_alone = true;
         }
-        self.back_alone &= pad.buttons & btn::START == 0;
+        self.back_alone &= pad.buttons & (btn::START | btn::RS) == 0;
         if released & btn::BACK != 0 && std::mem::take(&mut self.back_alone) {
             if self.switcher {
                 self.switcher = false;
                 self.closing = None;
                 out.push(Action::Switcher(false));
-            } else if self.held.is_empty() {
+            } else if self.held.is_empty() && self.roster.is_none() {
                 self.switcher = true;
-                self.parked |= self.hook.take().is_some();
+                self.parked |= self.hook.take().is_some() && tilted;
                 out.push(Action::Switcher(true));
             }
         }
-        if pressed & btn::LS != 0 && !self.switcher {
+        if pressed & btn::LB != 0 && !self.switcher {
+            self.hook = None;
+            self.roster = Some(Roster { held: 0.0, used: false });
+        }
+        if pressed & btn::LS != 0 && !self.switcher && self.roster.is_none() {
             self.keyboard = !self.keyboard;
             self.hook = None;
         }
@@ -289,7 +508,11 @@ impl Core {
         ];
         for (i, (bit, key)) in arrows.into_iter().enumerate() {
             if self.repeat[i].step(pad.buttons & bit != 0, dt) {
-                out.push(Action::Tap(key));
+                if self.switcher {
+                    out.push(Action::Tap(key));
+                } else {
+                    self.press(&mut out, Action::Tap(key));
+                }
             }
         }
         // a mouse button can be let go in either mode
@@ -323,6 +546,8 @@ impl Core {
                     out.push(Action::Switcher(false));
                 }
             }
+        } else if self.roster.is_some() {
+            self.roster_step(pad, pressed, dt, tilted, &mut out);
         } else if self.keyboard {
             self.keyboard_step(pad, pressed, rt_was, dt, &mut out);
         } else {
@@ -331,24 +556,67 @@ impl Core {
         out
     }
 
+    fn roster_step(&mut self, pad: &Pad, pressed: u32, dt: f32, tilted: bool, out: &mut Vec<Action>) {
+        self.group = group_at(pad.ls);
+        let Some(r) = &mut self.roster else { return };
+        r.held += dt;
+        r.used |= self.group.is_some();
+        if pad.buttons & btn::LB == 0 {
+            let tap = !r.used && r.held <= TAP;
+            self.roster = None;
+            self.group = None;
+            self.parked = tilted; // the stick was for choosing, not for moving
+            if tap && self.keyboard {
+                self.press(out, Action::Tap(Key::Backspace));
+            }
+            return;
+        }
+        let Some(group) = self.group else { return };
+        for (i, bit) in FACE.into_iter().enumerate() {
+            if pressed & bit == 0 {
+                continue;
+            }
+            match ROSTER[group][i].1 {
+                Item::Key(k) => self.press(out, Action::Tap(k)),
+                Item::Combo(c, with) => {
+                    self.once = 0;
+                    out.extend([Action::Mods(with, true), Action::Char(c), Action::Mods(with, false)]);
+                }
+                Item::Window(op) => out.push(Action::Window(op)),
+                // for the next key, then locked, then off
+                Item::Mod(m) if self.locked & m != 0 => self.locked &= !m,
+                Item::Mod(m) if self.once & m != 0 => {
+                    self.once &= !m;
+                    self.locked |= m;
+                }
+                Item::Mod(m) => self.once |= m,
+            }
+        }
+    }
+
     fn keyboard_step(&mut self, pad: &Pad, pressed: u32, rt_was: bool, dt: f32, out: &mut Vec<Action>) {
         self.hook = None; // one from the switcher
         self.group = group_at(pad.ls);
         self.shift = self.lt_down;
         self.symbols = pad.buttons & btn::RB != 0;
-        if self.repeat[4].step(pad.buttons & btn::LB != 0, dt) {
-            out.push(Action::Tap(Key::Backspace));
+        self.erasing |= self.group.is_none() && pressed & btn::X != 0;
+        self.erasing &= pad.buttons & btn::X != 0;
+        if self.repeat[4].step(self.erasing, dt) {
+            self.press(out, Action::Tap(Key::Backspace));
         }
         if self.rt_down && !rt_was {
-            out.push(Action::Char(' '));
+            self.press(out, Action::Char(' '));
         }
         for (i, bit) in FACE.into_iter().enumerate() {
             if pressed & bit == 0 {
                 continue;
             }
             match (self.group, bit) {
-                (Some(g), _) => out.push(Action::Char(letter(g, i, self.shift, self.symbols))),
-                (None, btn::A) => out.push(Action::Tap(Key::Enter)),
+                (Some(g), _) => {
+                    let c = letter(g, i, self.shift, self.symbols);
+                    self.press(out, Action::Char(c));
+                }
+                (None, btn::A) => self.press(out, Action::Tap(Key::Enter)),
                 (None, btn::B) => self.keyboard = false,
                 _ => {}
             }
@@ -366,15 +634,21 @@ impl Core {
         scale: f32,
         out: &mut Vec<Action>,
     ) {
-        if self.lt_down && !lt_was {
-            self.hook = Some(Hook { anchor: pos, pos, depth: 0.0 });
-        } else if !self.lt_down && self.hook.take().is_some() {
-            self.parked = true; // the pointer stays where it is
+        if !self.lt_down {
+            self.lt_waits = false;
+            self.parked |= self.hook.take().is_some(); // the pointer stays where it is
+        } else if !lt_was {
+            self.lt_waits = true;
         }
         self.parked &= pad.ls.0.hypot(pad.ls.1) > REST;
+        // on a frozen stick LT does nothing, until the stick is let go
+        if self.lt_waits && !self.parked {
+            self.lt_waits = false;
+            self.hook = Some(Hook { anchor: pos, pos, depth: 0.0 });
+        }
 
         // move first, so that a click in the same tick lands on the new place
-        let gyro_on = pad.buttons & btn::LB != 0;
+        let gyro_on = pad.buttons & btn::RB != 0;
         let g = if gyro_on { GYRO_SPEED * scale * dt } else { 0.0 };
         let tilt = (-pad.gyro.1 * g, -pad.gyro.0 * g);
         let target = if let Some(h) = &mut self.hook {
@@ -400,6 +674,11 @@ impl Core {
         }
 
         let wheel = curve(pad.rs, 2.0);
+        let zoom = wheel != (0.0, 0.0) && (self.once | self.locked) & mods::CTRL != 0;
+        if zoom != self.wheel_ctrl {
+            self.wheel_ctrl = zoom;
+            out.push(Action::Mods(mods::CTRL, zoom));
+        }
         if wheel != (0.0, 0.0) {
             out.push(Action::Scroll(wheel.0 * SCROLL_SPEED * dt, -wheel.1 * SCROLL_SPEED * dt));
         }
@@ -413,10 +692,10 @@ impl Core {
             self.mouse(out, Mouse::Middle, true);
         }
         if pressed & btn::A != 0 {
-            out.push(Action::Tap(Key::Enter));
+            self.press(out, Action::Tap(Key::Enter));
         }
         if pressed & btn::B != 0 {
-            out.push(Action::Tap(Key::Escape));
+            self.press(out, Action::Tap(Key::Escape));
         }
     }
 
@@ -483,8 +762,8 @@ mod tests {
     #[test]
     fn hook_springs_in_the_middle_of_a_fast_move_every_time() {
         let (mut c, mut at) = (Core::default(), (500.0, 500.0));
-        // the stick never comes to rest in between
         for _ in 0..3 {
+            run(&mut c, pad(), 2, &mut at); // let go: until then it is frozen after a hook
             run(&mut c, Pad { ls: (1.0, 0.0), ..pad() }, 10, &mut at);
             let anchor = at;
             run(&mut c, Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() }, 80, &mut at);
@@ -504,7 +783,16 @@ mod tests {
         run(&mut c, tilted, 100, &mut at);
         run(&mut c, Pad { ls: (0.0, -1.0), ..pad() }, 100, &mut at);
         assert_eq!(at, placed, "still held, even in another direction");
-        // a new hook needs no rest, and parks the stick again
+        // however LT is rocked meanwhile, and the user sees it
+        for _ in 0..3 {
+            run(&mut c, Pad { lt: 1.0, ..tilted }, 80, &mut at);
+            run(&mut c, tilted, 10, &mut at);
+        }
+        assert_eq!((at, c.view()), (placed, View::Frozen { at: placed }));
+        // LT held when the stick is let go: the hook is there for the next push
+        run(&mut c, Pad { lt: 1.0, ..tilted }, 10, &mut at);
+        run(&mut c, Pad { lt: 1.0, ..pad() }, 3, &mut at);
+        assert_eq!(c.view(), View::Hook { anchor: placed });
         run(&mut c, Pad { lt: 1.0, ..tilted }, 80, &mut at);
         assert_eq!(at, (placed.0 + 90.0, placed.1));
         run(&mut c, tilted, 100, &mut at);
@@ -525,7 +813,12 @@ mod tests {
         let sent = run(&mut c, Pad { buttons: button, ..pulled }, 10, &mut at);
         assert!(sent.is_empty(), "no Enter or Esc: {sent:?}");
         run(&mut c, pulled, 50, &mut at);
-        assert_eq!((at, c.view()), (placed, View::Hidden), "LT and the stick still held");
+        assert_eq!((at, c.view()), (placed, View::Frozen { at: placed }), "LT and the stick still held");
+        // B again: the stick works at once, and no Esc is sent
+        let sent = run(&mut c, Pad { ls: (1.0, 0.0), buttons: button, ..pad() }, 10, &mut at);
+        assert!(sent.iter().all(|a| matches!(a, Action::MoveTo(..))) && at.0 > placed.0 + 50.0, "{at:?}");
+        assert_eq!(c.view(), View::Hidden);
+        let placed = at;
         run(&mut c, pad(), 2, &mut at);
         run(&mut c, Pad { ls: (1.0, 0.0), ..pad() }, 10, &mut at);
         assert!(at.0 > placed.0 + 50.0, "moves again");
@@ -554,6 +847,112 @@ mod tests {
         // nothing stretched: A is Enter
         let sent = run(&mut c, Pad { ls: (0.0, 0.0), buttons: btn::A, ..pulled }, 2, &mut at);
         assert_eq!(sent, [Action::Tap(Key::Enter)]);
+    }
+
+    /// Presses a roster button: LB, tilt, button.
+    fn choose(c: &mut Core, group: usize, face: u32, at: &mut (f32, f32)) -> Vec<Action> {
+        let (sin, cos) = (group as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        let lb = Pad { ls: (sin, -cos), buttons: btn::LB, ..pad() };
+        let mut sent = run(c, lb, 3, at);
+        assert!(matches!(c.view(), View::Roster { group: Some(g), .. } if g == group));
+        sent.extend(run(c, Pad { buttons: btn::LB | face, ..lb }, 3, at));
+        sent.extend(run(c, pad(), 3, at));
+        sent
+    }
+
+    #[test]
+    fn lb_shows_shortcuts() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        let ch = Action::Char;
+        assert_eq!(choose(&mut c, 2, btn::X, &mut at), [Action::Tap(Key::F(5))]);
+        assert_eq!(choose(&mut c, 0, btn::B, &mut at), [Action::Window(WindowOp::Close)]);
+        let (on, off) = (Action::Mods(mods::MAIN, true), Action::Mods(mods::MAIN, false));
+        assert_eq!(choose(&mut c, 5, btn::Y, &mut at), [on, ch('c'), off]);
+        assert_eq!(at, (500.0, 500.0), "the stick chooses, the pointer stays");
+        // still tilted when LB is let go: frozen
+        let right = Pad { ls: (1.0, 0.0), ..pad() };
+        run(&mut c, Pad { buttons: btn::LB, ..right }, 5, &mut at);
+        run(&mut c, right, 20, &mut at);
+        assert_eq!((at, c.view()), ((500.0, 500.0), View::Frozen { at }));
+        run(&mut c, pad(), 2, &mut at);
+    }
+
+    #[test]
+    fn modifiers_hold_for_one_key_or_until_switched_off() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        let (on, off) = (Action::Mods(mods::CTRL, true), Action::Mods(mods::CTRL, false));
+        let enter = Pad { buttons: btn::A, ..pad() };
+        let tap = Action::Tap(Key::Enter);
+        assert_eq!(choose(&mut c, 4, btn::X, &mut at), []);
+        assert_eq!(c.modifiers(), (mods::CTRL, 0));
+        assert_eq!(run(&mut c, enter, 2, &mut at), [on, tap, off]);
+        run(&mut c, pad(), 2, &mut at);
+        assert_eq!(run(&mut c, enter, 2, &mut at), [tap], "used up");
+        run(&mut c, pad(), 2, &mut at);
+        // twice: locked, for clicks too; a third time: off
+        choose(&mut c, 4, btn::X, &mut at);
+        choose(&mut c, 4, btn::X, &mut at);
+        for _ in 0..2 {
+            let mut sent = run(&mut c, Pad { rt: 1.0, ..pad() }, 2, &mut at);
+            sent.extend(run(&mut c, pad(), 2, &mut at));
+            let (down, up) = (Action::Button(Mouse::Left, true), Action::Button(Mouse::Left, false));
+            assert_eq!(sent, [on, down, up, off]);
+        }
+        choose(&mut c, 4, btn::X, &mut at);
+        assert_eq!(c.modifiers(), (0, 0));
+        // nothing stays held after a pause
+        choose(&mut c, 4, btn::X, &mut at);
+        run(&mut c, Pad { rt: 1.0, ..pad() }, 2, &mut at);
+        assert_eq!(c.release(&pad()), [Action::Button(Mouse::Left, false), off]);
+        assert_eq!(c.modifiers(), (0, 0));
+    }
+
+    #[test]
+    fn deleting_with_the_keyboard_open() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        run(&mut c, Pad { buttons: btn::LS, ..pad() }, 2, &mut at);
+        run(&mut c, pad(), 2, &mut at);
+        let mut sent = run(&mut c, Pad { buttons: btn::LB, ..pad() }, 8, &mut at);
+        assert!(matches!(c.view(), View::Keyboard { .. }), "no flicker on a tap");
+        sent.extend(run(&mut c, pad(), 2, &mut at));
+        assert_eq!(sent, [Action::Tap(Key::Backspace)]);
+        // held: the roster, and no delete
+        let mut sent = run(&mut c, Pad { buttons: btn::LB, ..pad() }, 60, &mut at);
+        assert!(matches!(c.view(), View::Roster { .. }));
+        sent.extend(run(&mut c, pad(), 2, &mut at));
+        assert_eq!(sent, []);
+        // X with the stick at rest deletes and repeats; after a letter it does not
+        assert!(run(&mut c, Pad { buttons: btn::X, ..pad() }, 100, &mut at).len() > 3);
+        run(&mut c, pad(), 2, &mut at);
+        run(&mut c, Pad { buttons: btn::X, ls: (0.0, -1.0), ..pad() }, 2, &mut at);
+        assert_eq!(run(&mut c, Pad { buttons: btn::X, ..pad() }, 100, &mut at), []);
+    }
+
+    #[test]
+    fn swapped_controls() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        let (down, up) = (Action::Button(Mouse::Left, true), Action::Button(Mouse::Left, false));
+        c.configure(Settings { swap_triggers: true, ..Settings::default() });
+        run(&mut c, pad(), 1, &mut at);
+        let mut sent = run(&mut c, Pad { lt: 1.0, ..pad() }, 2, &mut at);
+        sent.extend(run(&mut c, Pad { rt: 1.0, ..pad() }, 2, &mut at));
+        assert_eq!((sent, c.view()), (vec![down, up], View::Hook { anchor: at }));
+        run(&mut c, pad(), 2, &mut at);
+        // and A with the trigger that clicks, which is LT now
+        c.configure(Settings { swap_triggers: true, swap_a: true, ..Settings::default() });
+        run(&mut c, pad(), 1, &mut at);
+        let mut sent = run(&mut c, Pad { buttons: btn::A, ..pad() }, 2, &mut at);
+        sent.extend(run(&mut c, pad(), 2, &mut at));
+        sent.extend(run(&mut c, Pad { lt: 1.0, ..pad() }, 2, &mut at));
+        sent.extend(run(&mut c, pad(), 2, &mut at));
+        assert_eq!(sent, [down, up, Action::Tap(Key::Enter)]);
+        // the keyboard keeps A as a letter; opening it with A held types nothing
+        run(&mut c, Pad { buttons: btn::A, ..pad() }, 2, &mut at);
+        let sent = run(&mut c, Pad { buttons: btn::A | btn::LS, ls: (0.0, -1.0), ..pad() }, 3, &mut at);
+        assert!(!sent.iter().any(|a| matches!(a, Action::Char(_))) && sent.contains(&up), "{sent:?}");
+        run(&mut c, pad(), 2, &mut at);
+        let sent = run(&mut c, Pad { buttons: btn::A, ls: (0.0, -1.0), ..pad() }, 3, &mut at);
+        assert_eq!(sent, [Action::Char('d')]);
     }
 
     #[test]
@@ -589,7 +988,7 @@ mod tests {
         run(&mut c, Pad { buttons: btn::A, ..pulled }, 80, &mut at2);
         assert_eq!(at2, (680.0, 500.0));
         run(&mut c, Pad { buttons: btn::B, ..pulled }, 80, &mut at2);
-        assert_eq!((at2, c.view(), c.switcher), ((680.0, 500.0), View::Hidden, true));
+        assert_eq!((at2, c.view(), c.switcher), ((680.0, 500.0), View::Frozen { at: at2 }, true));
         run(&mut c, pad(), 5, &mut at2);
         assert_eq!(run(&mut c, Pad { buttons: btn::BACK, ..pad() }, 2, &mut at2), []);
         assert_eq!(run(&mut c, pad(), 2, &mut at2), [close]);

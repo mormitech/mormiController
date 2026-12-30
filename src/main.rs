@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod config;
 mod core;
 mod detect;
 mod input;
@@ -9,7 +10,7 @@ mod selftest;
 mod tray;
 mod update;
 
-use crate::core::{Action, Core, Pad, View, btn};
+use crate::core::{Action, Core, Pad, Settings, View, btn, mod_names};
 use detect::{Front, Inspector, Traits, Verdict};
 use sdl3_sys::everything::*;
 use std::ptr::null_mut;
@@ -61,10 +62,16 @@ pub struct App {
     /// The system was told to leave the controller to us.
     owned: bool,
     combo: bool,
+    settings: Settings,
+    /// What the user has just switched, shown for a moment.
+    news: Option<(&'static str, Instant)>,
     last: Instant,
     quit: bool,
     /// Text that arrived in our own window (self-test only).
     typed: String,
+    /// Keys that arrived there, with the modifiers, and requests to close it.
+    keys: Vec<(u32, u16)>,
+    closed: u32,
 }
 
 /// The app, but only while it waits for the system in `App::pumped`.
@@ -117,9 +124,13 @@ impl App {
             active: true,
             owned: false,
             combo: false,
+            settings: Settings::default(),
+            news: None,
             last: Instant::now(),
             quit: false,
             typed: String::new(),
+            keys: Vec::new(),
+            closed: 0,
         })
     }
 
@@ -134,6 +145,10 @@ impl App {
                 if self.pad.removed(e.gdevice.which) {
                     self.let_go(&Pad::default());
                 }
+            } else if kind == SDL_EVENT_KEY_DOWN {
+                self.keys.push((e.key.key.0, e.key.r#mod.0));
+            } else if kind == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
+                self.closed += 1;
             } else if kind == SDL_EVENT_TEXT_INPUT {
                 let text = std::ffi::CStr::from_ptr(e.text.text);
                 self.typed.push_str(&text.to_string_lossy());
@@ -171,6 +186,32 @@ impl App {
             let seen = self.seen.as_ref().and_then(|s| s.lock().ok()?.clone());
             self.override_pid = seen.map(|(front, ..)| front.pid);
         }
+        let on = self.pause_reason().is_none();
+        self.news = Some((if on { "mormiController is ON" } else { "mormiController is OFF" }, Instant::now()));
+    }
+
+    fn configure(&mut self, settings: Settings) {
+        self.settings = settings;
+        self.core.configure(settings);
+    }
+
+    /// The line in the corner: news first, then modifiers that wait for a key.
+    fn message(&mut self) -> Option<String> {
+        if let Some((text, since)) = self.news {
+            if since.elapsed() < Duration::from_millis(1800) {
+                return Some(text.into());
+            }
+            self.news = None;
+        }
+        let (once, locked) = self.core.modifiers();
+        let mut parts = Vec::new();
+        if once != 0 {
+            parts.push(format!("{} + next key", mod_names(once)));
+        }
+        if locked != 0 {
+            parts.push(format!("{} held", mod_names(locked)));
+        }
+        (!parts.is_empty()).then(|| parts.join(", "))
     }
 
     /// Runs `f`, which may open a menu: `while_menu_open` keeps the controller working then.
@@ -210,7 +251,8 @@ impl App {
         self.last = Instant::now();
 
         let pad = self.pad.read();
-        let combo = pad.buttons & (btn::BACK | btn::START) == btn::BACK | btn::START;
+        let both = btn::BACK | if self.settings.other_combo { btn::RS } else { btn::START };
+        let combo = pad.buttons & both == both;
         if combo && !self.combo {
             self.toggle();
         }
@@ -246,6 +288,8 @@ impl App {
         }
         let view = if self.active { self.core.view() } else { View::Hidden };
         self.overlay.update(view, screen, scale);
+        let message = self.message();
+        self.overlay.message(message, cursor, scale);
     }
 }
 
@@ -308,6 +352,7 @@ fn run() -> Result<(), String> {
     let Some(_lock) = only_one(&lock) else { return Err("mormiController is already running".into()) };
     let mut app = App::new(true)?;
     let allowed = platform::allowed(true);
+    app.configure(config::load());
     let mut tray = tray::Tray::new();
     let updater = update::Updater::new();
     while !app.quit {
@@ -315,6 +360,10 @@ fn run() -> Result<(), String> {
         match tray.clicked() {
             Some(tray::Click::Pause) => app.toggle(),
             Some(tray::Click::Quit) => app.quit = true,
+            Some(tray::Click::Settings(settings)) => {
+                app.configure(settings);
+                config::save(&settings);
+            }
             Some(tray::Click::Check) => updater.check(),
             Some(tray::Click::Update) => updater.update(),
             None => {}
@@ -326,6 +375,7 @@ fn run() -> Result<(), String> {
             None => app.pad.describe(),
         };
         tray.show(&status, reason.is_some());
+        tray.show_settings(app.settings);
         tray.show_update(&updater.state());
     }
     app.let_go(&Pad::default());
@@ -370,9 +420,13 @@ fn render(dir: &str) -> Result<(), String> {
     let save = |map: tiny_skia::Pixmap, name: &str| {
         map.save_png(format!("{dir}/{name}")).map_err(|e| e.to_string())
     };
-    save(overlay::keyboard(None, false, false, 1.0), "keyboard.png")?;
-    save(overlay::keyboard(Some(1), true, false, 1.0), "keyboard-shift.png")?;
-    save(overlay::keyboard(Some(0), false, true, 1.0), "keyboard-symbols.png")?;
+    save(overlay::keyboard(None, false, false, false, 1.0), "keyboard.png")?;
+    save(overlay::keyboard(Some(1), true, false, false, 1.0), "keyboard-shift.png")?;
+    save(overlay::keyboard(Some(0), false, true, false, 1.0), "keyboard-symbols.png")?;
+    save(overlay::roster(Some(4), 1, 2, 1.0), "roster.png")?;
+    save(overlay::roster(None, 0, 0, 1.0), "roster-rest.png")?;
+    save(overlay::frozen(8.0), "frozen-large.png")?;
+    save(overlay::message("mormiController is ON", 1.0), "message.png")?;
     save(overlay::hook(8.0), "hook-large.png")?;
     // an .ico file is a short header in front of a PNG
     let png = overlay::icon(256).encode_png().map_err(|e| e.to_string())?;

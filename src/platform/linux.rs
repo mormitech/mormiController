@@ -1,7 +1,7 @@
 //! X11 for now, which includes X11 programs under Wayland. Native Wayland needs libei through
 //! the desktop portal, or uinput.
 
-use crate::core::{Action, Key, Mouse};
+use crate::core::{Action, Key, Mouse, WindowOp, mods};
 use crate::detect::Front;
 use sdl3_sys::surface::{SDL_CreateSurface, SDL_DestroySurface};
 use sdl3_sys::pixels::SDL_PIXELFORMAT_RGBA32;
@@ -53,11 +53,37 @@ impl Output {
         self.fake(BUTTON_RELEASE_EVENT, button, 0, 0)
     }
 
-    fn alt(&self, down: bool) -> Res<()> {
+    /// Asks the window manager to do something with the window in front.
+    fn window(&self, op: WindowOp) -> Res<()> {
+        let atom = |name: &str| -> Res<Atom> { Ok(self.x.intern_atom(false, name.as_bytes())?.reply()?.atom) };
+        let active = self.x.get_property(false, self.root, atom("_NET_ACTIVE_WINDOW")?, AtomEnum::ANY, 0, 1)?;
+        let window = active.reply()?.value32().and_then(|mut v| v.next()).filter(|w| *w != 0);
+        let window = window.ok_or("no active window")?;
+        const TOGGLE: u32 = 2;
+        const ICONIC: u32 = 3;
+        const FROM_USER: u32 = 2;
+        let (kind, data) = match op {
+            WindowOp::Minimize => ("WM_CHANGE_STATE", [ICONIC, 0, 0, 0, 0]),
+            WindowOp::Close => ("_NET_CLOSE_WINDOW", [0, FROM_USER, 0, 0, 0]),
+            WindowOp::FullScreen => {
+                ("_NET_WM_STATE", [TOGGLE, atom("_NET_WM_STATE_FULLSCREEN")?, 0, FROM_USER, 0])
+            }
+            WindowOp::Maximize => {
+                let both = [atom("_NET_WM_STATE_MAXIMIZED_VERT")?, atom("_NET_WM_STATE_MAXIMIZED_HORZ")?];
+                ("_NET_WM_STATE", [TOGGLE, both[0], both[1], FROM_USER, 0])
+            }
+        };
+        let event = ClientMessageEvent::new(32, window, atom(kind)?, data);
+        let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        self.x.send_event(false, self.root, to, event)?;
+        Ok(())
+    }
+
+    fn hold(&self, sym: u32, down: bool) -> Res<()> {
         let (min, max) = (self.x.setup().min_keycode, self.x.setup().max_keycode);
         let map = self.x.get_keyboard_mapping(min, max - min + 1)?.reply()?;
-        let at = map.keysyms.chunks(map.keysyms_per_keycode as usize).position(|k| k[0] == ALT);
-        let code = at.ok_or("no Alt key")? as u8 + min;
+        let at = map.keysyms.chunks(map.keysyms_per_keycode as usize).position(|k| k[0] == sym);
+        let code = at.ok_or("no such modifier key")? as u8 + min;
         self.fake(if down { KEY_PRESS_EVENT } else { KEY_RELEASE_EVENT }, code, 0, 0)
     }
 
@@ -122,11 +148,26 @@ impl Output {
                 Key::Down => 0xff54,
                 Key::Left => 0xff51,
                 Key::Right => 0xff53,
+                Key::Tab => TAB,
+                Key::Delete => 0xffff,
+                Key::Home => 0xff50,
+                Key::End => 0xff57,
+                Key::PageUp => 0xff55,
+                Key::PageDown => 0xff56,
+                Key::F(n) => 0xffbe + n as u32 - 1,
             })?,
             Action::Switcher(open) => {
-                self.alt(open)?;
+                self.hold(ALT, open)?;
                 if open {
                     self.tap(TAB)?;
+                }
+            }
+            Action::Window(op) => self.window(op)?,
+            Action::Mods(bits, down) => {
+                for (bit, sym) in [(mods::CTRL, 0xffe3), (mods::SHIFT, SHIFT), (mods::ALT, ALT), (mods::SUPER, 0xffeb)] {
+                    if bits & bit != 0 {
+                        self.hold(sym, down)?;
+                    }
                 }
             }
             // Latin-1 characters are their own key symbol, the rest are Unicode + 0x1000000

@@ -50,7 +50,7 @@ Pressing LT stores the pointer position as the **anchor**. While LT is held, the
     pointer = anchor + direction × range × curve(stick deflection)
 
 - **Let go of the stick:** the pointer springs back to the anchor.
-- **Let go of LT:** the pointer stays where it is. So LT first commits, stick first cancels. After committing, the stick does nothing until it has been let go, so the pointer does not run off.
+- **Let go of LT:** the pointer stays where it is. So LT first commits, stick first cancels. After committing, the stick does nothing until it has been let go, so the pointer does not run off. A blue ring shows it, LT is ignored meanwhile, and B gives the stick back at once.
 - **A while the band is stretched:** the anchor jumps to the pointer and the stick pulls on from there.
 - **B while the band is stretched:** cancels the hook. The pointer stays where it is and the stick has to be let go first. Neither button sends a key then.
 - **Alignment:** near horizontal, vertical or 45° the pointer locks to that axis. The overlay shows only a small solid dot at the anchor: no line, no numbers.

@@ -6,7 +6,7 @@ use std::ptr::null_mut;
 
 pub struct Controller(*mut SDL_Gamepad);
 
-const BUTTONS: [(SDL_GamepadButton, u32); 13] = [
+const BUTTONS: [(SDL_GamepadButton, u32); 14] = [
     (SDL_GAMEPAD_BUTTON_SOUTH, btn::A),
     (SDL_GAMEPAD_BUTTON_EAST, btn::B),
     (SDL_GAMEPAD_BUTTON_WEST, btn::X),
@@ -14,6 +14,7 @@ const BUTTONS: [(SDL_GamepadButton, u32); 13] = [
     (SDL_GAMEPAD_BUTTON_BACK, btn::BACK),
     (SDL_GAMEPAD_BUTTON_START, btn::START),
     (SDL_GAMEPAD_BUTTON_LEFT_STICK, btn::LS),
+    (SDL_GAMEPAD_BUTTON_RIGHT_STICK, btn::RS),
     (SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, btn::LB),
     (SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, btn::RB),
     (SDL_GAMEPAD_BUTTON_DPAD_UP, btn::UP),

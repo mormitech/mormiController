@@ -53,6 +53,19 @@ impl Test {
         self.run(80);
     }
 
+    /// Holds LB, tilts towards a group, presses a button.
+    fn choose(&mut self, (x, y): (f32, f32), face: SDL_GamepadButton) {
+        self.button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true);
+        self.run(50);
+        self.left(x, y);
+        self.run(80);
+        self.tap(face);
+        self.left(0.0, 0.0);
+        self.run(60);
+        self.button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false);
+        self.run(60);
+    }
+
     fn check(&mut self, what: &str, ok: bool, detail: String) {
         println!("{} {what}: {detail}", if ok { "ok  " } else { "FAIL" });
         self.failed += !ok as u32;
@@ -124,7 +137,7 @@ pub fn run() -> Result<(), String> {
     let placed = cursor();
     t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.0);
     t.run(400); // with the stick still tilted
-    let ok = near(cursor(), placed) && cursor().0 < anchor.0 - 80.0 * scale && t.app.core.view() == View::Hidden;
+    let ok = near(cursor(), placed) && cursor().0 < anchor.0 - 80.0 * scale && matches!(t.app.core.view(), View::Frozen { .. });
     t.check("letting go of the trigger keeps the place", ok, format!("{placed:?} -> {:?}", cursor()));
     t.left(0.0, 0.0);
     t.run(100);
@@ -159,9 +172,17 @@ pub fn run() -> Result<(), String> {
     let placed = cursor();
     t.tap(SDL_GAMEPAD_BUTTON_EAST);
     t.run(300);
-    let ok = near(cursor(), placed) && t.app.core.view() == View::Hidden;
-    t.check("B cancels the hook", ok, format!("{placed:?} -> {:?}", cursor()));
-    t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.0);
+    // LT does nothing now, and the pointer has its blue ring
+    for v in [0.0, 1.0, 0.0] {
+        t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, v);
+        t.run(200);
+    }
+    let ok = near(cursor(), placed) && matches!(t.app.core.view(), View::Frozen { .. });
+    t.check("B cancels the hook and freezes the stick", ok, format!("{placed:?} -> {:?}", cursor()));
+    t.tap(SDL_GAMEPAD_BUTTON_EAST);
+    t.run(100);
+    let ok = cursor().0 < placed.0 - 60.0 && t.app.core.view() == View::Hidden;
+    t.check("B again gives the stick back", ok, format!("{:?}", cursor()));
     t.left(0.0, 0.0);
     t.run(100);
 
@@ -179,7 +200,8 @@ pub fn run() -> Result<(), String> {
         let ok = near(cursor(), (anchor.0, anchor.1 + way * 90.0 * scale));
         t.check("hook during a fast move", ok, format!("{turn}: {anchor:?} -> {:?}", cursor()));
         t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.0);
-        t.run(30);
+        t.left(0.0, 0.0);
+        t.run(50);
     }
     t.left(0.0, 0.0);
     t.run(100);
@@ -193,7 +215,7 @@ pub fn run() -> Result<(), String> {
     };
     t.run(500);
     let window = unsafe {
-        let w = SDL_CreateWindow(c"mormiController self-test".as_ptr(), 420, 120, SDL_WindowFlags(0));
+        let w = SDL_CreateWindow(c"mormiController self-test".as_ptr(), 420, 120, SDL_WINDOW_RESIZABLE);
         SDL_StartTextInput(w);
         SDL_RaiseWindow(w);
         w
@@ -248,6 +270,68 @@ pub fn run() -> Result<(), String> {
         t.check("keyboard closes", t.app.core.view() == View::Hidden, String::new());
     } else {
         println!("skip typing: the test window did not get the focus");
+    }
+
+    // the shortcut roster
+    if focus(window) {
+        let d = std::f32::consts::FRAC_1_SQRT_2;
+        let (x, y, b) = (SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_EAST);
+        let main = if cfg!(target_os = "macos") { SDL_KMOD_GUI } else { SDL_KMOD_CTRL };
+        let has = |t: &Test, key: SDL_Keycode, with: SDL_Keymod| {
+            t.app.keys.iter().any(|(k, m)| *k == key.0 && (with.0 == 0 || m & with.0 != 0))
+        };
+        t.app.keys.clear();
+        t.app.typed.clear();
+        t.choose((1.0, 0.0), x);
+        t.run(200);
+        let keys = format!("{:x?}", t.app.keys);
+        t.check("roster: F5", has(&t, SDLK_F5, SDL_KMOD_NONE), keys);
+        t.choose((-d, d), y);
+        t.run(200);
+        let ok = has(&t, SDLK_C, main) && t.app.typed.is_empty();
+        let keys = format!("{:x?}", t.app.keys);
+        t.check("roster: copy", ok, keys);
+        // Ctrl for one key: the first d is a shortcut, the second is text
+        t.app.keys.clear();
+        t.choose((0.0, 1.0), x);
+        t.run(900); // time to look at the message
+        t.tap(SDL_GAMEPAD_BUTTON_LEFT_STICK);
+        t.left(0.0, -1.0);
+        t.run(80);
+        for _ in 0..2 {
+            t.tap(SDL_GAMEPAD_BUTTON_SOUTH);
+            t.run(150);
+        }
+        t.left(0.0, 0.0);
+        t.tap(SDL_GAMEPAD_BUTTON_LEFT_STICK);
+        let ok = has(&t, SDLK_D, SDL_KMOD_CTRL) && t.app.typed == "d";
+        let detail = format!("{:x?}, typed {:?}", t.app.keys, t.app.typed);
+        t.check("roster: Ctrl until the next key", ok, detail);
+        let size = || {
+            let (mut w, mut h) = (0, 0);
+            unsafe { SDL_GetWindowSize(window, &mut w, &mut h) };
+            (w, h)
+        };
+        let small = size();
+        t.choose((0.0, -1.0), y);
+        t.run(900);
+        let big = size();
+        t.choose((0.0, -1.0), y);
+        t.run(900);
+        let ok = big.0 > small.0 + 200 && big.1 > small.1 + 200 && size() == small;
+        t.check("roster: maximize and back", ok, format!("{small:?} -> {big:?} -> {:?}", size()));
+        t.choose((0.0, -1.0), b);
+        t.run(300);
+        let closed = t.app.closed;
+        t.check("roster: close", closed == 1, format!("{closed} requests"));
+        // time to look at the roster itself
+        t.button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true);
+        t.left(-d, d);
+        t.run(1000);
+        t.button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false);
+        t.run(700); // and at the blue ring
+        t.left(0.0, 0.0);
+        t.run(100);
     }
 
     // the window switcher: Back opens it, Back again goes to the other window, B cancels
@@ -375,6 +459,7 @@ pub fn run() -> Result<(), String> {
     t.left(1.0, 0.0);
     t.run(300);
     t.left(0.0, 0.0);
+    t.run(700); // time to look at the message
     t.check("paused", near(cursor(), before), format!("{before:?} -> {:?}", cursor()));
     combo(&mut t);
     t.check("resumed", t.app.pause_reason().is_none(), String::new());
