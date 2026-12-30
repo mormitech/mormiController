@@ -244,6 +244,12 @@ fn display_at(p: (f32, f32)) -> (SDL_Rect, f32) {
     }
 }
 
+/// Started by hand from an installed copy: hand over to the scheduled task, which has the
+/// rights to control administrator windows.
+fn start() -> Result<(), String> {
+    if platform::hand_over() { Ok(()) } else { run() }
+}
+
 /// Only one may run: two would both move the pointer. None when another one does.
 fn only_one(path: &std::path::Path) -> Option<Option<std::fs::File>> {
     // Windows locks only what was opened for reading or writing: append is not enough
@@ -321,8 +327,7 @@ fn render(dir: &str) -> Result<(), String> {
     save(overlay::keyboard(None, false, false, 1.0), "keyboard.png")?;
     save(overlay::keyboard(Some(1), true, false, 1.0), "keyboard-shift.png")?;
     save(overlay::keyboard(Some(0), false, true, 1.0), "keyboard-symbols.png")?;
-    save(overlay::hook(150.0, 0.0, (150, 0), true, 1.0), "hook.png")?;
-    save(overlay::hook(120.0, 60.0, (120, 60), false, 1.0), "hook-free.png")?;
+    save(overlay::hook(8.0), "hook-large.png")?;
     // an .ico file is a short header in front of a PNG
     let png = overlay::icon(256).encode_png().map_err(|e| e.to_string())?;
     let mut ico = vec![0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0];
@@ -345,7 +350,9 @@ fn main() {
     platform::attach_console();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        None => run(),
+        None => start(),
+        Some("--from-task") => run(),
+        Some("task") => platform::register(args.get(1).is_some_and(|a| a == "login")),
         Some("probe") => probe(args.iter().any(|a| a == "--once")),
         Some("inspect") => {
             inspect(&args[1..]);

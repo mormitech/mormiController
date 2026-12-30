@@ -3,16 +3,25 @@
 # For CI: it takes over the desktop and leaves screenshots in .\shots.
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force shots | Out-Null
-$app = "$env:LOCALAPPDATA\Programs\mormiController"
+$app = "$env:ProgramFiles\mormiController"
 $exe = "$app\mormicontroller.exe"
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $quiet = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
 
+# over 0.1, which was installed for one user: it has to go
+$old = "$env:LOCALAPPDATA\Programs\mormiController"
+Invoke-WebRequest https://github.com/mormitech/mormiController/releases/download/v0.1.0/mormiController-windows-x64-setup.exe -OutFile old-setup.exe
+Start-Process -Wait .\old-setup.exe -ArgumentList $quiet
+if (-not (Test-Path "$old\mormicontroller.exe")) { throw '0.1 did not install' }
 Start-Process -Wait .\mormiController-windows-x64-setup.exe -ArgumentList $quiet
+for ($i = 0; (Test-Path "$old\mormicontroller.exe") -and $i -lt 10; $i++) { Start-Sleep 1 }
+if (Test-Path "$old\mormicontroller.exe") { throw '0.1 is still there' }
+if ((Get-ItemProperty $run).PSObject.Properties.Name -contains 'mormiController') { throw '0.1 still starts at login' }
 foreach ($f in 'mormicontroller.exe', 'LICENSE', 'licenses\SDL-zlib.txt', 'unins000.exe') {
   if (-not (Test-Path "$app\$f")) { throw "missing $f" }
 }
-if ((Get-ItemProperty $run).mormiController -ne "`"$exe`"") { throw 'does not start at login' }
+$task = Get-ScheduledTask mormiController
+if ($task.Principal.RunLevel -ne 'Highest' -or -not $task.Triggers -or $task.Actions[0].Execute -ne $exe) { throw 'the task is wrong' }
 "installed, starts at login"
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -24,6 +33,10 @@ function Save-Screen($name) {
     $bmp.Save("$pwd\shots\$name.png")
   } catch { "no screenshot: $_" }
 }
+# with Task Manager in front: an administrator's window, which ignores ordinary programs
+Start-Process taskmgr
+Start-Sleep 3
+Save-Screen 'taskmgr'
 $test = Start-Process $exe selftest -PassThru -RedirectStandardOutput shots\selftest.txt -RedirectStandardError shots\selftest-err.txt
 $null = $test.Handle # or the exit code gets lost
 for ($i = 0; -not $test.HasExited -and $i -lt 60; $i++) {
@@ -35,9 +48,11 @@ if (-not $test.HasExited) { $test.Kill(); throw 'the self-test hangs' }
 if ($test.ExitCode -ne 0) { throw "the self-test failed ($($test.ExitCode))" }
 
 # the resident program: stays up, runs only once, and costs next to nothing at rest
-$first = Start-Process $exe -PassThru -RedirectStandardError shots\run-err.txt
+Stop-Process -Name taskmgr -Force
+Start-ScheduledTask mormiController # as at login
 Start-Sleep 4
-Get-Content shots\run-err.txt
+$first = Get-Process mormicontroller -ErrorAction SilentlyContinue
+if (-not $first) { throw 'the task does not start the program' }
 Save-Screen 'resident'
 if ($first.HasExited) { throw 'the program does not stay up' }
 $second = Start-Process $exe -PassThru
@@ -54,5 +69,5 @@ Get-Content shots\probe.txt
 Start-Process -Wait "$app\unins000.exe" -ArgumentList $quiet
 Start-Sleep 3
 if (Test-Path $exe) { throw 'uninstall left the program' }
-if ((Get-ItemProperty $run).PSObject.Properties.Name -contains 'mormiController') { throw 'uninstall left the login entry' }
+if (Get-ScheduledTask mormiController -ErrorAction SilentlyContinue) { throw 'uninstall left the task' }
 "uninstalled cleanly"

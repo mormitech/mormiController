@@ -1,6 +1,6 @@
 //! The icon in the tray (menu bar on macOS) and its menu.
 
-use crate::overlay;
+use crate::{overlay, platform};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use sdl3_sys::everything::*;
 use std::ffi::{CString, c_void};
@@ -75,7 +75,8 @@ impl Tray {
 
     fn check_login(&self) {
         if !self.login.is_null() {
-            let on = autostart().is_some_and(|a| a.is_enabled().unwrap_or(false));
+            let usual = || autostart().is_some_and(|a| a.is_enabled().unwrap_or(false));
+            let on = platform::login_start().unwrap_or_else(usual);
             unsafe { SDL_SetTrayEntryChecked(self.login, on) };
         }
     }
@@ -83,7 +84,11 @@ impl Tray {
     pub fn clicked(&mut self) -> Option<Click> {
         let clicked = CLICKED.swap(0, Ordering::Relaxed);
         if clicked & LOGIN != 0 {
-            if let Some(a) = autostart() {
+            if let Some(on) = platform::login_start() {
+                if let Err(e) = platform::register(!on) {
+                    eprintln!("start at login: {e}");
+                }
+            } else if let Some(a) = autostart() {
                 let on = a.is_enabled().unwrap_or(false);
                 if let Err(e) = if on { a.disable() } else { a.enable() } {
                     eprintln!("start at login: {e}");
@@ -92,7 +97,7 @@ impl Tray {
             self.check_login();
         }
         if clicked & PAGE != 0 {
-            unsafe { SDL_OpenURL(c"https://github.com/mormitech/mormiController".as_ptr()) };
+            platform::open_page(c"https://github.com/mormitech/mormiController");
         }
         if clicked & QUIT != 0 {
             return Some(Click::Quit);

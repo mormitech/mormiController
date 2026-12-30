@@ -3,6 +3,9 @@
 //! * `Output::new()`, `Output::send(&Action)`: move, click, type
 //! * `allowed(ask)`: may we send input at all? (macOS wants a permission)
 //! * `init_app()`: after SDL has started
+//! * `login_start()`, `set_login_start(on)`: None or false where the usual way is good enough
+//! * `hand_over()`, `register(login)`: the scheduled task (Windows)
+//! * `open_page(url)`
 //! * `front()`: the program in front
 //! * `init_window(window)`: makes an overlay window ignore the mouse
 //! * `attach_console()`: lets a windowed program print to the terminal it was started from

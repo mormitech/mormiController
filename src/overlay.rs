@@ -1,6 +1,6 @@
-//! The pictures on the screen: the hook's band and the radial keyboard.
+//! The pictures on the screen: the hook's anchor and the radial keyboard.
 
-use crate::core::{FACE, GROUPS, HOOK_MAX, View, btn, letter};
+use crate::core::{FACE, GROUPS, View, btn, letter};
 use crate::platform;
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use sdl3_sys::everything::*;
@@ -9,7 +9,7 @@ use std::ptr::null;
 use tiny_skia::*;
 
 const KEYBOARD: f32 = 440.0;
-const HOOK: f32 = 2.0 * (HOOK_MAX + 60.0);
+const HOOK: f32 = 12.0;
 
 fn paint(r: u8, g: u8, b: u8, a: u8) -> Paint<'static> {
     let mut p = Paint::default();
@@ -108,39 +108,13 @@ pub fn keyboard(group: Option<usize>, shift: bool, symbols: bool, s: f32) -> Pix
     map
 }
 
-/// `dx`, `dy`: from the anchor to the pointer.
-pub fn hook(dx: f32, dy: f32, label: (i32, i32), locked: bool, s: f32) -> Pixmap {
+/// The place the pointer is tied to: a small solid dot, with an edge to show on any colour.
+pub fn hook(s: f32) -> Pixmap {
     let side = (HOOK * s).round().max(1.0);
     let mut map = Pixmap::new(side as u32, side as u32).expect("a size above zero");
     let c = side / 2.0;
-    let colour = if locked { [120, 230, 140] } else { [255, 170, 70] };
-    let line = paint(colour[0], colour[1], colour[2], 235);
-    let dark = paint(0, 0, 0, 120);
-    let len = dx.hypot(dy);
-    if len > 1.0 {
-        let mut p = PathBuilder::new();
-        p.move_to(c, c);
-        p.line_to(c + dx, c + dy);
-        if let Some(path) = p.finish() {
-            // a band gets thinner as it is stretched
-            let width = (4.5 - 2.5 * len / (HOOK_MAX * s)).max(1.5) * s;
-            for (w, p) in [(width + 2.0 * s, &dark), (width, &line)] {
-                let stroke = Stroke { width: w, line_cap: LineCap::Round, ..Stroke::default() };
-                map.stroke_path(&path, p, &stroke, Transform::identity(), None);
-            }
-        }
-        // the numbers sit on the far side of the anchor, out of the way
-        let (tx, ty) = (c - dx / len * 34.0 * s, c - dy / len * 26.0 * s);
-        let words = format!("{}, {}", label.0, label.1);
-        let half = words.len() as f32 * 4.6 * s;
-        if let Some(r) = Rect::from_xywh(tx - half, ty - 10.0 * s, half * 2.0, 20.0 * s) {
-            map.fill_rect(r, &paint(18, 21, 28, 215), Transform::identity(), None);
-        }
-        text(&mut map, &words, tx, ty, 16.0 * s, [235, 238, 245]);
-    }
-    ring(&mut map, c, c, 8.0 * s, 4.5 * s, &dark);
-    ring(&mut map, c, c, 8.0 * s, 2.5 * s, &line);
-    circle(&mut map, c, c, 2.0 * s, &line);
+    circle(&mut map, c, c, 4.5 * s, &paint(20, 22, 28, 255));
+    circle(&mut map, c, c, 3.0 * s, &paint(255, 150, 40, 255));
     map
 }
 
@@ -277,12 +251,9 @@ impl Overlay {
                 self.hook.hide();
                 self.keyboard.hide();
             }
-            View::Hook { anchor, pos, locked } => {
+            View::Hook { anchor } => {
                 self.keyboard.hide();
-                let d = self.hook.density();
-                let (dx, dy) = (pos.0 - anchor.0, pos.1 - anchor.1);
-                let label = (dx.round() as i32, dy.round() as i32);
-                let map = hook(dx * d, dy * d, label, locked, scale * d);
+                let map = hook(scale * self.hook.density());
                 self.hook.show(anchor, HOOK * scale, &map);
             }
             View::Keyboard { group, shift, symbols } => {

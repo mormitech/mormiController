@@ -1,6 +1,8 @@
 ; The Windows installer (Inno Setup 6):
 ;   ISCC /DVersion=0.1.0 packaging\windows\installer.iss
-; Installs for the current user, no admin rights needed. The file is ASCII on purpose.
+; Installs into Program Files and registers a scheduled task that starts the program with
+; administrator rights: without them Windows ignores its input while an administrator's window
+; (Task Manager) is in front. The file is ASCII on purpose.
 
 #ifndef Version
   #define Version "0.0.0"
@@ -16,7 +18,7 @@ AppPublisherURL=https://github.com/mormitech/mormiController
 AppSupportURL=https://github.com/mormitech/mormiController
 DefaultDirName={autopf}\mormiController
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 LicenseFile=..\..\LICENSE
@@ -40,24 +42,25 @@ Source: "..\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\mormiController"; Filename: "{app}\mormicontroller.exe"
 
-[Registry]
-; the same value as "Start at login" in the tray menu (src/tray.rs)
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "mormiController"; ValueData: """{app}\mormicontroller.exe"""; Tasks: autostart
-; and take it away on uninstall, whoever wrote it
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "mormiController"; Flags: dontcreatekey uninsdeletevalue
-
 [Run]
-Filename: "{app}\mormicontroller.exe"; Description: "{cm:LaunchProgram,mormiController}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\mormicontroller.exe"; Parameters: "task login"; Flags: runhidden; Tasks: autostart
+Filename: "{app}\mormicontroller.exe"; Parameters: "task manual"; Flags: runhidden; Tasks: not autostart
+Filename: "{sys}\schtasks.exe"; Parameters: "/run /tn mormiController"; Description: "{cm:LaunchProgram,mormiController}"; Flags: runhidden nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/delete /f /tn mormiController"; Flags: runhidden; RunOnceId: "task"
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im mormicontroller.exe"; Flags: runhidden; RunOnceId: "stop"
 
 [Code]
-{ it has no window to close, so an update stops the running program itself }
+{ it has no window to close, so an update stops the running program itself.
+  0.1 was installed for one user only: its own uninstaller takes it away }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
+  Old: String;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im mormicontroller.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B1F0A3C6-52C8-4C0D-9C55-0E7D7B7C41A9}_is1', 'UninstallString', Old) then
+    ExecAsOriginalUser(RemoveQuotes(Old), '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := '';
 end;

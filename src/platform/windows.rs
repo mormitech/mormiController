@@ -9,7 +9,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-use windows_sys::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+use windows_sys::Win32::UI::Shell::{IsUserAnAdmin, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Default)]
@@ -108,6 +108,79 @@ impl Output {
 }
 
 pub fn init_app() {}
+
+/// Windows drops input that an ordinary program sends to an administrator's window (Task
+/// Manager is one). A scheduled task can start us with those rights without asking each time.
+/// The installer registers it, and puts the program where only administrators can change it.
+const TASK: &str = "mormiController";
+
+fn schtasks(args: &[&str]) -> Option<std::process::Output> {
+    use std::os::windows::process::CommandExt;
+    let root = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
+    std::process::Command::new(format!("{root}\\System32\\schtasks.exe"))
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+}
+
+pub fn is_admin() -> bool {
+    unsafe { IsUserAnAdmin() != 0 }
+}
+
+pub fn hand_over() -> bool {
+    !is_admin() && schtasks(&["/run", "/tn", TASK]).is_some()
+}
+
+/// Does the task start us at login? None when there is no task (not installed).
+pub fn login_start() -> Option<bool> {
+    let xml = schtasks(&["/query", "/tn", TASK, "/xml"])?.stdout;
+    let text: Vec<u8> = xml.into_iter().filter(|b| *b != 0).collect();
+    Some(String::from_utf8_lossy(&text).contains("<LogonTrigger>"))
+}
+
+/// Creates or replaces the task. Needs administrator rights.
+pub fn register(login: bool) -> Result<(), String> {
+    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let var = |name| std::env::var(name).unwrap_or_default();
+    let user = escape(&format!("{}\\{}", var("USERDOMAIN"), var("USERNAME")));
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let trigger = if login {
+        format!("<LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>")
+    } else {
+        String::new()
+    };
+    // the defaults would stop it on battery and after three days, and give it a low priority
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>{trigger}</Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>4</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{}</Command><Arguments>--from-task</Arguments></Exec></Actions>
+</Task>"#,
+        escape(&exe.to_string_lossy())
+    );
+    // next to the program, not in the temp folder: nobody else can change it on the way
+    let file = exe.with_file_name("task.xml");
+    let bytes: Vec<u8> = "\u{feff}".encode_utf16().chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    std::fs::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    let made = schtasks(&["/create", "/f", "/tn", TASK, "/xml", &file.to_string_lossy()]);
+    let _ = std::fs::remove_file(&file);
+    made.map(|_| ()).ok_or("the task could not be created".into())
+}
+
+/// Through Explorer, so that the browser does not get our administrator rights.
+pub fn open_page(url: &std::ffi::CStr) {
+    let _ = std::process::Command::new("explorer.exe").arg(url.to_string_lossy().as_ref()).spawn();
+}
 
 pub fn allowed(_ask: bool) -> bool {
     true

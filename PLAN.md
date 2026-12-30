@@ -50,11 +50,11 @@ Pressing LT stores the pointer position as the **anchor**. While LT is held, the
     pointer = anchor + direction × range × curve(stick deflection)
 
 - **Let go of the stick:** the pointer springs back to the anchor.
-- **Let go of LT:** the pointer stays where it is. So LT first commits, stick first cancels.
-- **Alignment:** near horizontal, vertical or 45° the pointer locks to that axis. The overlay draws the anchor, the band, and the offset in pixels.
+- **Let go of LT:** the pointer stays where it is. So LT first commits, stick first cancels. After committing, the stick does nothing until it has been let go, so the pointer does not run off.
+- **Alignment:** near horizontal, vertical or 45° the pointer locks to that axis. The overlay shows only a small solid dot at the anchor: no line, no numbers.
 - **Aligned drag:** LT, then RT, then stretch, drags in a straight line from the anchor.
 - **Range:** a light LT pull gives a long band, a full pull a short, precise one. **[test]** whether this feels good or just confusing.
-- If the stick is already tilted when LT goes down, that tilt counts as zero, so the pointer does not jump.
+- If the stick is already tilted when LT goes down, the band stretches at once. (0.1 waited for the stick to come to rest, and the hook seemed dead after a fast move.)
 
 I suggest the **left stick**: it is already moving the pointer, so your thumb never leaves it. Right stick stays available as a setting.
 
@@ -123,7 +123,7 @@ The loop runs at 125 to 250 Hz while the controller is in use and sleeps otherwi
 **Platform facts that shape this:**
 
 - **It must be a login app, not a Windows service.** Services run in a separate session and cannot control your desktop.
-- **Windows administrator windows** ignore input from normal programs. Fixing that needs a code-signing certificate, a special manifest flag and installation in Program Files. Version 1 works without it; UAC prompts and the login screen stay out of reach.
+- **Windows administrator windows** ignore input from normal programs. Since 0.2 the installer puts the program in Program Files and a scheduled task starts it with administrator rights. A code-signing certificate with the `uiAccess` flag could later replace that with fewer rights. UAC prompts and the login screen stay out of reach.
 - **macOS** needs the Accessibility permission. A stable signature is needed so the permission survives updates.
 - **Linux** works on X11 now. Wayland needs another way to send input (libei or uinput) and to show the overlay, and some desktops ask for permission.
 - **Gyro** depends on the controller: DualSense, DualShock 4 and Switch Pro have it, standard Xbox controllers do not.
@@ -154,5 +154,5 @@ Phase 0 comes first because section 6 is the only part that might not work as ho
 ## 10. Open points
 
 1. Tests with real controllers (Xbox, DualSense, Switch Pro) and real games.
-2. A Windows code-signing certificate: it removes the SmartScreen warning and is needed for
-   controlling administrator windows.
+2. A Windows code-signing certificate: it removes the SmartScreen warning and would allow
+   controlling administrator windows without running as administrator.
