@@ -249,13 +249,19 @@ impl Core {
         };
         self.pos = Some(pos);
 
-        // A or B on a stretched band cancels it: the pointer stays, and the stick has to be let
-        // go first. The button does nothing else then.
-        let cancel = pressed & (btn::A | btn::B);
-        if self.hook.is_some() && cancel != 0 && pad.ls.0.hypot(pad.ls.1) > REST {
-            self.hook = None;
-            self.parked = true;
-            pressed &= !cancel;
+        // On a stretched band B cancels: the pointer stays, and the stick has to be let go first.
+        // A ties the band to where the pointer is now, and the stick pulls on from there. The
+        // buttons do nothing else then.
+        if let Some(h) = &mut self.hook
+            && pad.ls.0.hypot(pad.ls.1) > REST
+        {
+            if pressed & btn::B != 0 {
+                self.hook = None;
+                self.parked = true;
+            } else if pressed & btn::A != 0 {
+                h.anchor = h.pos;
+            }
+            pressed &= !(btn::A | btn::B);
         }
         // it counts when it is let go, because Back + Start is something else
         if pressed & btn::BACK != 0 {
@@ -511,23 +517,44 @@ mod tests {
     }
 
     #[test]
-    fn a_button_cancels_the_stretched_hook() {
-        for button in [btn::A, btn::B] {
-            let (mut c, mut at) = (Core::default(), (500.0, 500.0));
-            let pulled = Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() };
-            run(&mut c, pulled, 80, &mut at);
-            let placed = at;
-            let sent = run(&mut c, Pad { buttons: button, ..pulled }, 10, &mut at);
-            assert!(sent.is_empty(), "no Enter or Esc: {sent:?}");
-            run(&mut c, pulled, 50, &mut at);
-            assert_eq!((at, c.view()), (placed, View::Hidden), "LT and the stick still held");
-            run(&mut c, pad(), 2, &mut at);
-            run(&mut c, Pad { ls: (1.0, 0.0), ..pad() }, 10, &mut at);
-            assert!(at.0 > placed.0 + 50.0, "moves again");
-            // with nothing stretched the buttons keep their keys
-            run(&mut c, Pad { lt: 1.0, ..pad() }, 5, &mut at);
-            assert_eq!(run(&mut c, Pad { lt: 1.0, buttons: button, ..pad() }, 2, &mut at).len(), 1);
+    fn b_cancels_the_stretched_hook() {
+        let button = btn::B;
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        let pulled = Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() };
+        run(&mut c, pulled, 80, &mut at);
+        let placed = at;
+        let sent = run(&mut c, Pad { buttons: button, ..pulled }, 10, &mut at);
+        assert!(sent.is_empty(), "no Enter or Esc: {sent:?}");
+        run(&mut c, pulled, 50, &mut at);
+        assert_eq!((at, c.view()), (placed, View::Hidden), "LT and the stick still held");
+        run(&mut c, pad(), 2, &mut at);
+        run(&mut c, Pad { ls: (1.0, 0.0), ..pad() }, 10, &mut at);
+        assert!(at.0 > placed.0 + 50.0, "moves again");
+        // with nothing stretched the buttons keep their keys
+        run(&mut c, Pad { lt: 1.0, ..pad() }, 5, &mut at);
+        assert_eq!(run(&mut c, Pad { lt: 1.0, buttons: button, ..pad() }, 2, &mut at).len(), 1);
+    }
+
+    #[test]
+    fn a_moves_the_anchor_and_the_stick_pulls_on() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        let pulled = Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() };
+        run(&mut c, pulled, 80, &mut at);
+        assert_eq!(at, (590.0, 500.0));
+        for hop in 1..=2 {
+            let sent = run(&mut c, Pad { buttons: btn::A, ..pulled }, 80, &mut at);
+            assert!(sent.iter().all(|a| matches!(a, Action::MoveTo(..))), "no Enter: {sent:?}");
+            assert_eq!(at, (590.0 + 90.0 * hop as f32, 500.0), "one band further per press");
+            run(&mut c, pulled, 10, &mut at);
         }
+        // a new direction from there, and back to the new anchor
+        run(&mut c, Pad { ls: (0.0, 1.0), ..pulled }, 80, &mut at);
+        assert_eq!(at, (680.0, 590.0));
+        run(&mut c, Pad { ls: (0.0, 0.0), ..pulled }, 80, &mut at);
+        assert_eq!(at, (680.0, 500.0));
+        // nothing stretched: A is Enter
+        let sent = run(&mut c, Pad { ls: (0.0, 0.0), buttons: btn::A, ..pulled }, 2, &mut at);
+        assert_eq!(sent, [Action::Tap(Key::Enter)]);
     }
 
     #[test]

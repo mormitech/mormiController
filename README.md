@@ -37,8 +37,9 @@ Names as on an Xbox controller.
 
 **The hook.** Hold LT and the pointer is nailed down, with the left stick pulling it away on a
 rubber band. Let go of the stick and it springs back; let go of LT and it stays where it is, until you
-let the stick go and push it again. A or B while it is stretched cancels the hook: the pointer stays
-where it is, with the same rule for the stick. Near
+let the stick go and push it again. While it is stretched, A moves
+the spot to where the pointer is and the stick pulls on from there, one band further with each press;
+B cancels the hook: the pointer stays where it is, with the same rule for the stick. Near
 a straight line or a diagonal it locks on, so things line up. A small dot marks the spot. A light pull
 on LT gives a long band, a full pull a short and precise one.
 

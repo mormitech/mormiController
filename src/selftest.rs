@@ -135,6 +135,22 @@ pub fn run() -> Result<(), String> {
     let ok = cursor().0 > placed.0 + 30.0;
     t.check("a new push of the stick moves it again", ok, format!("{:?}", cursor()));
 
+    // A on a stretched band: the anchor jumps to the pointer and the band stretches again
+    t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1.0);
+    t.run(60);
+    let from = cursor();
+    t.left(-1.0, 0.0);
+    t.run(400);
+    t.tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    t.run(400);
+    let far = cursor();
+    t.left(0.0, 0.0);
+    t.run(400);
+    let ok = near(far, (from.0 - 180.0 * scale, from.1)) && near(cursor(), (from.0 - 90.0 * scale, from.1));
+    t.check("A moves the anchor", ok, format!("{from:?} -> {far:?}, back to {:?}", cursor()));
+    t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.0);
+    t.run(100);
+
     // B on a stretched band: the pointer stays, though LT and the stick are still held
     t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1.0);
     t.run(60);
@@ -236,15 +252,11 @@ pub fn run() -> Result<(), String> {
 
     // the window switcher: Back opens it, Back again goes to the other window, B cancels
     if focus(window) {
-        let own = std::process::id();
         // a Mac switches between programs, not windows
-        let away = |w| {
-            if cfg!(target_os = "macos") {
-                platform::front().is_some_and(|f| f.pid != own)
-            } else {
-                unsafe { SDL_GetKeyboardFocus() == w }
-            }
-        };
+        #[cfg(target_os = "macos")]
+        let away = |_| !platform::is_active();
+        #[cfg(not(target_os = "macos"))]
+        let away = |w| unsafe { SDL_GetKeyboardFocus() == w };
         let back = SDL_GAMEPAD_BUTTON_BACK;
         t.tap(back);
         t.run(700);
@@ -273,7 +285,7 @@ pub fn run() -> Result<(), String> {
             t.run(200);
             t.tap(back);
             t.run(700);
-            let front = platform::front().is_some_and(|f| f.pid != own);
+            let front = platform::front().is_some_and(|f| f.pid != std::process::id());
             t.check("the D-pad moves on to the third window", front, String::new());
             let alt = platform::alt_is_down();
             t.check("Alt is not stuck", !alt, String::new());
