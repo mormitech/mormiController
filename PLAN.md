@@ -51,6 +51,7 @@ Pressing LT stores the pointer position as the **anchor**. While LT is held, the
 
 - **Let go of the stick:** the pointer springs back to the anchor.
 - **Let go of LT:** the pointer stays where it is. So LT first commits, stick first cancels. After committing, the stick does nothing until it has been let go, so the pointer does not run off.
+- **A or B while the band is stretched:** cancels the hook. The pointer stays where it is and the stick has to be let go first; the button sends no key.
 - **Alignment:** near horizontal, vertical or 45° the pointer locks to that axis. The overlay shows only a small solid dot at the anchor: no line, no numbers.
 - **Aligned drag:** LT, then RT, then stretch, drags in a straight line from the anchor.
 - **Range:** a light LT pull gives a long band, a full pull a short, precise one. **[test]** whether this feels good or just confusing.

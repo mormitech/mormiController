@@ -132,6 +132,35 @@ pub fn icon(side: u32) -> Pixmap {
     map
 }
 
+/// Where the keyboard goes: its centre and its size (1 is normal). `avoid` is a part of the
+/// screen where nothing can be drawn over: then it goes beside that, smaller if it has to.
+fn place(screen: SDL_Rect, avoid: Option<SDL_Rect>, scale: f32) -> ((f32, f32), f32) {
+    const SMALLEST: f32 = 0.6; // still readable
+    let full = KEYBOARD * scale;
+    let (left, right) = (screen.x as f32, (screen.x + screen.w) as f32);
+    let bottom = (screen.y + screen.h) as f32 - 60.0 * scale;
+    let mut at = ((left + right) / 2.0, bottom - full / 2.0);
+    let mut size = 1.0;
+    if let Some(a) = avoid {
+        let (a_left, a_right) = (a.x as f32, (a.x + a.w) as f32);
+        let hit = a_left < at.0 + full / 2.0 && a_right > at.0 - full / 2.0
+            && (a.y + a.h) as f32 > bottom - full;
+        let (before, after) = (a_left - left, right - a_right);
+        if hit {
+            size = (before.max(after) / full).clamp(SMALLEST, 1.0);
+            let half = full * size / 2.0;
+            // next to the menu, but never off the screen
+            at.0 = if after >= before {
+                (a_right + half).min(right - half)
+            } else {
+                (a_left - half).max(left + half)
+            };
+            at.1 = bottom - half;
+        }
+    }
+    (at, size)
+}
+
 struct Layer {
     window: *mut SDL_Window,
     #[cfg(not(windows))]
@@ -193,9 +222,7 @@ impl Layer {
                 #[cfg(target_os = "linux")]
                 platform::init_window(self.window);
             }
-            if !self.shown {
-                SDL_SetWindowPosition(self.window, x, y);
-            }
+            SDL_SetWindowPosition(self.window, x, y);
             #[cfg(windows)]
             {
                 if !self.shown {
@@ -228,7 +255,7 @@ impl Layer {
 pub struct Overlay {
     hook: Layer,
     keyboard: Layer,
-    drawn: (View, f32),
+    drawn: (View, f32, Option<(i32, i32, i32, i32)>),
 }
 
 impl Overlay {
@@ -236,16 +263,29 @@ impl Overlay {
         Ok(Self {
             hook: Layer::new(HOOK)?,
             keyboard: Layer::new(KEYBOARD)?,
-            drawn: (View::Hidden, 0.0),
+            drawn: (View::Hidden, 0.0, None),
         })
+    }
+
+    /// Where the keyboard is on the screen (self-test only).
+    #[cfg(windows)]
+    pub fn keyboard_place(&self) -> SDL_Rect {
+        let mut r = SDL_Rect::default();
+        unsafe {
+            SDL_GetWindowPosition(self.keyboard.window, &mut r.x, &mut r.y);
+            SDL_GetWindowSize(self.keyboard.window, &mut r.w, &mut r.h);
+        }
+        r
     }
 
     /// `screen`: the display the pointer is on.
     pub fn update(&mut self, view: View, screen: SDL_Rect, scale: f32) {
-        if self.drawn == (view, scale) {
+        let avoid = if matches!(view, View::Keyboard { .. }) { platform::panel() } else { None };
+        let now = (view, scale, avoid.map(|r| (r.x, r.y, r.w, r.h)));
+        if self.drawn == now {
             return;
         }
-        self.drawn = (view, scale);
+        self.drawn = now;
         match view {
             View::Hidden => {
                 self.hook.hide();
@@ -258,12 +298,41 @@ impl Overlay {
             }
             View::Keyboard { group, shift, symbols } => {
                 self.hook.hide();
-                let map = keyboard(group, shift, symbols, scale * self.keyboard.density());
-                let side = KEYBOARD * scale;
-                let x = screen.x as f32 + screen.w as f32 / 2.0;
-                let y = (screen.y + screen.h) as f32 - side / 2.0 - 60.0 * scale;
-                self.keyboard.show((x, y), side, &map);
+                let (centre, size) = place(screen, avoid, scale);
+                let map = keyboard(group, shift, symbols, scale * size * self.keyboard.density());
+                self.keyboard.show(centre, KEYBOARD * scale * size, &map);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> SDL_Rect {
+        SDL_Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn the_keyboard_keeps_clear_of_the_start_menu() {
+        let screen = rect(0, 0, 1920, 1080);
+        assert_eq!(place(screen, None, 1.0), ((960.0, 800.0), 1.0));
+        // in the middle: beside it, full size
+        let (at, size) = place(screen, Some(rect(560, 300, 800, 720)), 1.0);
+        assert!(size == 1.0 && at.0 - 220.0 >= 1360.0 && at.0 + 220.0 <= 1920.0, "{at:?}");
+        // at the left edge
+        let (at, size) = place(screen, Some(rect(0, 300, 800, 720)), 1.0);
+        assert!(size == 1.0 && at.0 - 220.0 >= 800.0, "{at:?}");
+        // at the right edge of a second screen
+        let (at, _) = place(rect(1920, 0, 1920, 1080), Some(rect(3040, 300, 800, 720)), 1.0);
+        assert!(at.0 + 220.0 <= 3040.0 && at.0 - 220.0 >= 1920.0, "{at:?}");
+        // 150%: the gap is narrow, so it shrinks and stays on the screen
+        let (at, size) = place(screen, Some(rect(480, 200, 960, 820)), 1.5);
+        assert!((0.6..1.0).contains(&size) && at.0 - 330.0 * size >= 1440.0 - 1.0, "{at:?} {size}");
+        assert!(at.0 + 330.0 * size <= 1920.0);
+        // something at the top is not in the way
+        assert_eq!(place(screen, Some(rect(560, 0, 800, 300)), 1.0).1, 1.0);
+        assert_eq!(place(screen, Some(rect(560, 0, 800, 300)), 1.0).0.0, 960.0);
     }
 }

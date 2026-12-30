@@ -1,5 +1,6 @@
 //! The icon in the tray (menu bar on macOS) and its menu.
 
+use crate::update::State;
 use crate::{overlay, platform};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
 use sdl3_sys::everything::*;
@@ -11,6 +12,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub enum Click {
     Pause,
     Quit,
+    Check,
+    Update,
 }
 
 static CLICKED: AtomicU32 = AtomicU32::new(0);
@@ -18,6 +21,8 @@ const PAUSE: u32 = 1;
 const LOGIN: u32 = 2;
 const PAGE: u32 = 4;
 const QUIT: u32 = 8;
+const CHECK: u32 = 16;
+const UPDATE: u32 = 32;
 
 unsafe extern "C" fn on_click(which: *mut c_void, _entry: *mut SDL_TrayEntry) {
     CLICKED.fetch_or(which as usize as u32, Ordering::Relaxed);
@@ -28,7 +33,10 @@ pub struct Tray {
     status: *mut SDL_TrayEntry,
     pause: *mut SDL_TrayEntry,
     login: *mut SDL_TrayEntry,
+    check: *mut SDL_TrayEntry,
+    update: *mut SDL_TrayEntry,
     shown: (String, bool),
+    update_shown: Option<State>,
 }
 
 fn autostart() -> Option<AutoLaunch> {
@@ -43,7 +51,15 @@ fn autostart() -> Option<AutoLaunch> {
 impl Tray {
     pub fn new() -> Self {
         let mut tray =
-            Self { status: null_mut(), pause: null_mut(), login: null_mut(), shown: Default::default() };
+            Self {
+                status: null_mut(),
+                pause: null_mut(),
+                login: null_mut(),
+                check: null_mut(),
+                update: null_mut(),
+                shown: Default::default(),
+                update_shown: None,
+            };
         unsafe {
             let icon = overlay::icon(if cfg!(target_os = "macos") { 36 } else { 32 });
             let side = icon.width() as i32;
@@ -66,6 +82,8 @@ impl Tray {
             tray.status = add(c"starting", SDL_TRAYENTRY_BUTTON | SDL_TRAYENTRY_DISABLED, 0);
             tray.pause = add(c"Paused (Back + Start)", SDL_TRAYENTRY_CHECKBOX, PAUSE);
             tray.login = add(c"Start at login", SDL_TRAYENTRY_CHECKBOX, LOGIN);
+            tray.check = add(c"Check for updates", SDL_TRAYENTRY_BUTTON, CHECK);
+            tray.update = add(c"Update", SDL_TRAYENTRY_BUTTON | SDL_TRAYENTRY_DISABLED, UPDATE);
             add(c"Project page", SDL_TRAYENTRY_BUTTON, PAGE);
             add(c"Quit", SDL_TRAYENTRY_BUTTON, QUIT);
         }
@@ -102,11 +120,46 @@ impl Tray {
         if clicked & QUIT != 0 {
             return Some(Click::Quit);
         }
+        if clicked & CHECK != 0 {
+            return Some(Click::Check);
+        }
+        if clicked & UPDATE != 0 {
+            return Some(Click::Update);
+        }
         if clicked & PAUSE != 0 {
             self.shown.0.clear(); // the click changed the tick mark: set it again
             return Some(Click::Pause);
         }
         None
+    }
+
+    pub fn show_update(&mut self, state: &State) {
+        if self.check.is_null() || self.update.is_null() || self.update_shown.as_ref() == Some(state) {
+            return;
+        }
+        self.update_shown = Some(state.clone());
+        let own = env!("CARGO_PKG_VERSION");
+        let check = match state {
+            State::Checking => "Checking for updates…".to_string(),
+            State::Newest => format!("Check for updates ({own} is the newest)"),
+            State::Failed(_) => "Check for updates (the last try failed)".to_string(),
+            _ => format!("Check for updates (this is {own})"),
+        };
+        let update = match state {
+            State::Available(v) => format!("Update to {v}"),
+            State::Installing(v) => format!("Updating to {v}…"),
+            _ => "Update".to_string(),
+        };
+        for (entry, label, on) in [
+            (self.check, check, !matches!(state, State::Checking | State::Installing(_))),
+            (self.update, update, matches!(state, State::Available(_))),
+        ] {
+            let Ok(label) = CString::new(label) else { continue };
+            unsafe {
+                SDL_SetTrayEntryLabel(entry, label.as_ptr());
+                SDL_SetTrayEntryEnabled(entry, on);
+            }
+        }
     }
 
     pub fn show(&mut self, status: &str, paused: bool) {

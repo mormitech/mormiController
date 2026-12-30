@@ -3,6 +3,7 @@ use crate::detect::Front;
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
+use core_foundation::runloop::{CFRunLoop, CFRunLoopTimer, CFRunLoopTimerRef};
 use core_foundation::string::CFString;
 use core_graphics::display::CGDisplay;
 use core_graphics::event::*;
@@ -161,6 +162,67 @@ pub fn login_start() -> Option<bool> {
 
 pub fn open_page(url: &std::ffi::CStr) {
     unsafe { sdl3_sys::misc::SDL_OpenURL(url.as_ptr()) };
+}
+
+pub const CURL: &str = "curl";
+/// There are no packages for this system yet: an update opens the download page.
+pub const CAN_UPDATE: bool = false;
+
+pub fn run_setup(_setup: &std::path::Path) -> Result<(), String> {
+    Err("only for Windows".into())
+}
+
+/// The answers are in the tray menu here.
+pub fn tell(_text: &str) {}
+
+pub fn ask(_text: &str) -> bool {
+    false
+}
+
+/// A part of the screen that covers our windows.
+pub fn panel() -> Option<sdl3_sys::rect::SDL_Rect> {
+    None
+}
+
+static STEP: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+extern "C" fn on_timer(_timer: CFRunLoopTimerRef, _info: *mut std::ffi::c_void) {
+    if let Some(step) = STEP.get() {
+        step();
+    }
+}
+
+/// The run loop is in this mode only while a menu is open, so the timer costs nothing otherwise.
+pub fn init_menus(step: fn()) {
+    let _ = STEP.set(step);
+    let timer = CFRunLoopTimer::new(0.0, 0.008, 0, 0, on_timer, std::ptr::null_mut());
+    let mode = CFString::from_static_string("NSEventTrackingRunLoopMode");
+    CFRunLoop::get_current().add_timer(&timer, mode.as_concrete_TypeRef());
+}
+
+/// Opens a menu at the pointer; returns when it is closed (self-test only).
+pub fn open_test_menu() {
+    #[repr(C)]
+    struct Point(f64, f64);
+    unsafe impl objc2::Encode for Point {
+        const ENCODING: objc2::Encoding =
+            objc2::Encoding::Struct("CGPoint", &[objc2::Encoding::Double, objc2::Encoding::Double]);
+    }
+    let title = CFString::from_static_string("mormiController self-test");
+    let title = title.as_concrete_TypeRef().cast::<AnyObject>();
+    let empty = CFString::from_static_string("");
+    let empty = empty.as_concrete_TypeRef().cast::<AnyObject>();
+    let nobody = std::ptr::null::<AnyObject>();
+    unsafe {
+        let menu: *mut AnyObject = msg_send![class!(NSMenu), new];
+        for _ in 0..4 {
+            let _: *mut AnyObject = msg_send![menu, addItemWithTitle: title,
+                action: None::<objc2::runtime::Sel>, keyEquivalent: empty];
+        }
+        let at: Point = msg_send![class!(NSEvent), mouseLocation];
+        let _: bool = msg_send![menu, popUpMenuPositioningItem: nobody, atLocation: at, inView: nobody];
+        let _: () = msg_send![menu, release];
+    }
 }
 
 pub fn allowed(ask: bool) -> bool {

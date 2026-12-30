@@ -7,10 +7,13 @@ mod overlay;
 mod platform;
 mod selftest;
 mod tray;
+mod update;
 
 use crate::core::{Action, Core, Pad, View, btn};
 use detect::{Front, Inspector, Traits, Verdict};
 use sdl3_sys::everything::*;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,6 +65,23 @@ pub struct App {
     typed: String,
 }
 
+/// The app, but only while it waits for the system in `App::pumped`.
+static WAITING: AtomicPtr<App> = AtomicPtr::new(null_mut());
+
+/// While a menu of ours is open (the tray's), the system does not return from handling events
+/// until it is closed. The platform calls this in the meantime, on the main thread.
+fn while_menu_open() {
+    let app = WAITING.swap(null_mut(), Ordering::Relaxed);
+    if !app.is_null() {
+        // `pumped` made this pointer and does not touch the app until the system returns
+        unsafe {
+            SDL_UpdateGamepads();
+            (*app).step();
+        }
+        WAITING.store(app, Ordering::Relaxed);
+    }
+}
+
 impl App {
     /// `watch`: pause by itself when a game is in front.
     fn new(watch: bool) -> Result<Self, String> {
@@ -83,6 +103,7 @@ impl App {
             }
         }
         platform::init_app();
+        platform::init_menus(while_menu_open);
         Ok(Self {
             core: Core::default(),
             pad: input::Controller::none(),
@@ -149,6 +170,14 @@ impl App {
         }
     }
 
+    /// Runs `f`, which may open a menu: `while_menu_open` keeps the controller working then.
+    fn pumped<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        WAITING.store(self, Ordering::Relaxed);
+        let result = f();
+        WAITING.store(null_mut(), Ordering::Relaxed);
+        result
+    }
+
     /// Waits for something to happen, then handles it.
     fn tick(&mut self) {
         let pad = self.pad.read();
@@ -161,13 +190,18 @@ impl App {
             // moving a stick makes events all the time: wait for the clock, not for them
             if wait == 7 {
                 SDL_Delay(wait as u32);
-            } else if SDL_WaitEventTimeout(&mut e, wait) {
+            } else if self.pumped(|| SDL_WaitEventTimeout(&mut e, wait)) {
                 self.event(&e);
             }
-            while SDL_PollEvent(&mut e) {
+            while self.pumped(|| SDL_PollEvent(&mut e)) {
                 self.event(&e);
             }
         }
+        self.step();
+    }
+
+    /// Reads the controller and does what it says.
+    fn step(&mut self) {
         // after a rest, the first step must not cover the whole rest
         let dt = self.last.elapsed().as_secs_f32().min(0.02);
         self.last = Instant::now();
@@ -267,11 +301,14 @@ fn run() -> Result<(), String> {
     let mut app = App::new(true)?;
     let allowed = platform::allowed(true);
     let mut tray = tray::Tray::new();
+    let updater = update::Updater::new();
     while !app.quit {
         app.tick();
         match tray.clicked() {
             Some(tray::Click::Pause) => app.toggle(),
             Some(tray::Click::Quit) => app.quit = true,
+            Some(tray::Click::Check) => updater.check(),
+            Some(tray::Click::Update) => updater.update(),
             None => {}
         }
         let reason = app.pause_reason();
@@ -281,6 +318,7 @@ fn run() -> Result<(), String> {
             None => app.pad.describe(),
         };
         tray.show(&status, reason.is_some());
+        tray.show_update(&updater.state());
     }
     app.let_go(&Pad::default());
     Ok(())
@@ -352,7 +390,18 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         None => start(),
         Some("--from-task") => run(),
-        Some("task") => platform::register(args.get(1).is_some_and(|a| a == "login")),
+        Some("task") => {
+            let keep = platform::login_start().unwrap_or(true);
+            platform::register(match args.get(1).map(String::as_str) {
+                Some("keep") => keep, // an update must not change what the user chose
+                what => what == Some("login"),
+            })
+        }
+        // for tests: what the update does once a version is chosen, or a setup file is there
+        Some("install") => update::install(args.get(1).map_or("", String::as_str)),
+        Some("run-setup") => platform::run_setup(args.get(1).map_or("", String::as_str).as_ref()).map(|_| {
+            std::thread::sleep(Duration::from_secs(60)); // the setup stops us
+        }),
         Some("probe") => probe(args.iter().any(|a| a == "--once")),
         Some("inspect") => {
             inspect(&args[1..]);

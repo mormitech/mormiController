@@ -1,9 +1,11 @@
 use crate::core::{Action, Key, Mouse};
 use crate::detect::Front;
 use sdl3_sys::properties::SDL_GetPointerProperty;
+use sdl3_sys::rect::SDL_Rect;
 use sdl3_sys::video::*;
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
@@ -182,6 +184,119 @@ pub fn open_page(url: &std::ffi::CStr) {
     let _ = std::process::Command::new("explorer.exe").arg(url.to_string_lossy().as_ref()).spawn();
 }
 
+/// The one that comes with Windows, not whatever is first in the path.
+pub const CURL: &str = "C:\\Windows\\System32\\curl.exe";
+pub const CAN_UPDATE: bool = true;
+
+/// Starts the installer without questions. It stops us and starts the new version.
+pub fn run_setup(setup: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new(setup)
+        .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/update=1"])
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn message(text: &str, flags: u32) -> i32 {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let flags = flags | MB_SETFOREGROUND | MB_TOPMOST;
+    unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide("mormiController").as_ptr(), flags) }
+}
+
+/// Waits for the answer: not for the main thread.
+pub fn tell(text: &str) {
+    message(text, MB_OK | MB_ICONINFORMATION);
+}
+
+pub fn ask(text: &str) -> bool {
+    message(text, MB_YESNO | MB_ICONQUESTION) == IDYES
+}
+
+fn class_of(hwnd: HWND) -> String {
+    let mut class = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+    String::from_utf16_lossy(&class[..n])
+}
+
+/// The Start menu, search and the other panels of the taskbar are in a layer of their own above
+/// every ordinary window, "topmost" or not. Only signed accessibility programs get over them.
+/// Store apps have a frame window around theirs, so a bare CoreWindow in front is such a panel.
+pub fn panel() -> Option<SDL_Rect> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() || class_of(hwnd) != "Windows.UI.Core.CoreWindow" {
+            return None;
+        }
+        let mut r: RECT = zeroed();
+        (GetWindowRect(hwnd, &mut r) != 0)
+            .then(|| SDL_Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top })
+    }
+}
+
+/// Opens or closes the Start menu (self-test only).
+pub fn press_start() {
+    key(VK_LWIN, 0, KEYEVENTF_EXTENDEDKEY);
+}
+
+static STEP: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+static TIMER: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
+    if let Some(step) = STEP.get() {
+        step();
+    }
+}
+
+/// The timer runs only between these two messages, so it costs nothing otherwise.
+unsafe extern "system" fn on_message(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if code >= 0 {
+            match (*(l as *const CWPSTRUCT)).message {
+                WM_ENTERMENULOOP => {
+                    let old = TIMER.swap(SetTimer(null_mut(), 0, USER_TIMER_MINIMUM, Some(on_timer)), Ordering::Relaxed);
+                    if old != 0 {
+                        KillTimer(null_mut(), old);
+                    }
+                }
+                WM_EXITMENULOOP => {
+                    KillTimer(null_mut(), TIMER.swap(0, Ordering::Relaxed));
+                }
+                _ => {}
+            }
+        }
+        CallNextHookEx(null_mut(), code, w, l)
+    }
+}
+
+/// Sees the messages of our own main thread only.
+pub fn init_menus(step: fn()) {
+    let _ = STEP.set(step);
+    unsafe { SetWindowsHookExW(WH_CALLWNDPROC, Some(on_message), null_mut(), GetCurrentThreadId()) };
+}
+
+/// Opens our real tray menu at the pointer, as a right click on the icon does (self-test only).
+pub fn open_test_menu() {
+    let class: Vec<u16> = "SDL_TRAY\0".encode_utf16().collect();
+    unsafe {
+        let mut at: POINT = zeroed();
+        GetCursorPos(&mut at);
+        let mut tray = null_mut();
+        loop {
+            tray = FindWindowExW(null_mut(), tray, class.as_ptr(), null_mut());
+            if tray.is_null() {
+                return;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(tray, &mut pid);
+            if pid == std::process::id() {
+                let place = (at.x as u16 as usize) | (at.y as u16 as usize) << 16;
+                PostMessageW(tray, WM_USER + 1, place, WM_CONTEXTMENU as LPARAM);
+                return;
+            }
+        }
+    }
+}
+
 pub fn allowed(_ask: bool) -> bool {
     true
 }
@@ -209,9 +324,7 @@ pub fn front() -> Option<Front> {
             }
             CloseHandle(process);
         }
-        let mut class = [0u16; 64];
-        let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
-        let class = String::from_utf16_lossy(&class[..n]);
+        let class = class_of(hwnd);
         // the desktop itself covers the screen too
         if class != "Progman" && class != "WorkerW" {
             let mut state = 0;

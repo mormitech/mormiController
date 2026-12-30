@@ -219,7 +219,7 @@ impl Core {
     /// One tick. `cursor` is where the OS says the pointer is, `scale` the display scale.
     pub fn step(&mut self, pad: &Pad, dt: f32, cursor: (f32, f32), scale: f32) -> Vec<Action> {
         let mut out = Vec::new();
-        let pressed = pad.buttons & !self.prev;
+        let mut pressed = pad.buttons & !self.prev;
         let released = self.prev & !pad.buttons;
         self.prev = pad.buttons;
         let edge = |was: bool, v: f32| if was { v > RELEASE } else { v > PRESS };
@@ -234,6 +234,14 @@ impl Core {
         };
         self.pos = Some(pos);
 
+        // A or B on a stretched band cancels it: the pointer stays, and the stick has to be let
+        // go first. The button does nothing else then.
+        let cancel = pressed & (btn::A | btn::B);
+        if self.hook.is_some() && cancel != 0 && pad.ls.0.hypot(pad.ls.1) > REST {
+            self.hook = None;
+            self.parked = true;
+            pressed &= !cancel;
+        }
         if pressed & btn::LS != 0 {
             self.keyboard = !self.keyboard;
             self.hook = None;
@@ -448,6 +456,26 @@ mod tests {
         run(&mut c, Pad { ls: (0.2, 0.0), ..pad() }, 2, &mut at);
         run(&mut c, tilted, 10, &mut at);
         assert!(at.0 > placed.0 + 150.0, "moves again: {at:?}");
+    }
+
+    #[test]
+    fn a_button_cancels_the_stretched_hook() {
+        for button in [btn::A, btn::B] {
+            let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+            let pulled = Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() };
+            run(&mut c, pulled, 80, &mut at);
+            let placed = at;
+            let sent = run(&mut c, Pad { buttons: button, ..pulled }, 10, &mut at);
+            assert!(sent.is_empty(), "no Enter or Esc: {sent:?}");
+            run(&mut c, pulled, 50, &mut at);
+            assert_eq!((at, c.view()), (placed, View::Hidden), "LT and the stick still held");
+            run(&mut c, pad(), 2, &mut at);
+            run(&mut c, Pad { ls: (1.0, 0.0), ..pad() }, 10, &mut at);
+            assert!(at.0 > placed.0 + 50.0, "moves again");
+            // with nothing stretched the buttons keep their keys
+            run(&mut c, Pad { lt: 1.0, ..pad() }, 5, &mut at);
+            assert_eq!(run(&mut c, Pad { lt: 1.0, buttons: button, ..pad() }, 2, &mut at).len(), 1);
+        }
     }
 
     #[test]
