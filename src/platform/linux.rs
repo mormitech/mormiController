@@ -33,6 +33,8 @@ impl Drop for Output {
 }
 
 const SHIFT: u32 = 0xffe1;
+const ALT: u32 = 0xffe9;
+const TAB: u32 = 0xff09;
 
 impl Output {
     pub fn new() -> Result<Self, String> {
@@ -49,6 +51,14 @@ impl Output {
     fn click(&self, button: u8) -> Res<()> {
         self.fake(BUTTON_PRESS_EVENT, button, 0, 0)?;
         self.fake(BUTTON_RELEASE_EVENT, button, 0, 0)
+    }
+
+    fn alt(&self, down: bool) -> Res<()> {
+        let (min, max) = (self.x.setup().min_keycode, self.x.setup().max_keycode);
+        let map = self.x.get_keyboard_mapping(min, max - min + 1)?.reply()?;
+        let at = map.keysyms.chunks(map.keysyms_per_keycode as usize).position(|k| k[0] == ALT);
+        let code = at.ok_or("no Alt key")? as u8 + min;
+        self.fake(if down { KEY_PRESS_EVENT } else { KEY_RELEASE_EVENT }, code, 0, 0)
     }
 
     /// Presses the key that makes `sym`; if the layout has none, a free key learns it first.
@@ -113,6 +123,12 @@ impl Output {
                 Key::Left => 0xff51,
                 Key::Right => 0xff53,
             })?,
+            Action::Switcher(open) => {
+                self.alt(open)?;
+                if open {
+                    self.tap(TAB)?;
+                }
+            }
             // Latin-1 characters are their own key symbol, the rest are Unicode + 0x1000000
             Action::Char(c) => self.tap(match c as u32 {
                 u @ 0..=0xff => u,

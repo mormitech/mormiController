@@ -25,6 +25,8 @@ pub struct Output {
     held: Option<Mouse>,
     last_click: Option<(Instant, CGPoint, Mouse, i64)>,
     wheel: (f32, f32),
+    /// Command is held, for the program switcher.
+    command: bool,
 }
 
 impl Output {
@@ -32,11 +34,20 @@ impl Output {
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
             .map_err(|_| "no event source".to_string())?;
         let at = CGEvent::new(source.clone()).map(|e| e.location()).unwrap_or(CGPoint::new(0., 0.));
-        Ok(Self { source, at, held: None, last_click: None, wheel: (0., 0.) })
+        Ok(Self { source, at, held: None, last_click: None, wheel: (0., 0.), command: false })
     }
 
     fn here(&self) -> CGPoint {
         CGEvent::new(self.source.clone()).map(|e| e.location()).unwrap_or(self.at)
+    }
+
+    fn key(&self, code: u16, down: bool) {
+        if let Ok(e) = CGEvent::new_keyboard_event(self.source.clone(), code, down) {
+            if self.command {
+                e.set_flags(e.get_flags() | CGEventFlags::CGEventFlagCommand);
+            }
+            e.post(CGEventTapLocation::HID);
+        }
     }
 
     fn mouse(&self, kind: CGEventType, m: Mouse, at: CGPoint, clicks: i64) {
@@ -103,10 +114,20 @@ impl Output {
                     Key::Left => 123,
                     Key::Right => 124,
                 };
-                for down in [true, false] {
-                    if let Ok(e) = CGEvent::new_keyboard_event(self.source.clone(), code, down) {
-                        e.post(CGEventTapLocation::HID);
-                    }
+                self.key(code, true);
+                self.key(code, false);
+            }
+            Action::Switcher(open) => {
+                const COMMAND: u16 = 55;
+                const TAB: u16 = 48;
+                self.command = open;
+                if open {
+                    self.key(COMMAND, true);
+                    self.key(TAB, true);
+                    self.key(TAB, false);
+                } else if let Ok(e) = CGEvent::new_keyboard_event(self.source.clone(), COMMAND, false) {
+                    e.set_flags(CGEventFlags::CGEventFlagNull);
+                    e.post(CGEventTapLocation::HID);
                 }
             }
             Action::Char(c) => {
