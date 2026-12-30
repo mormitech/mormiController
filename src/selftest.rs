@@ -4,6 +4,8 @@
 use crate::core::{View, group_at};
 use crate::{App, platform, sdl_error};
 use sdl3_sys::everything::*;
+#[cfg(not(target_os = "linux"))]
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 
 struct Test {
@@ -243,6 +245,53 @@ pub fn run() -> Result<(), String> {
         t.tap(SDL_GAMEPAD_BUTTON_LEFT_STICK);
         platform::press_start();
         t.run(700);
+    }
+
+    // with a menu of ours open, the stick still moves the pointer and B closes the menu
+    #[cfg(not(target_os = "linux"))]
+    {
+        #[cfg(windows)]
+        let _tray = crate::tray::Tray::new();
+        t.app.out.send(&crate::core::Action::MoveTo(middle.0, middle.1));
+        t.run(300);
+        let closed = Arc::new(AtomicBool::new(false));
+        let seen = closed.clone();
+        let stick = t.stick as usize;
+        // the main thread is inside the menu, so another one plays the user
+        let user = std::thread::spawn(move || {
+            let stick = stick as *mut SDL_Joystick;
+            let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+            wait(700);
+            let was_open = !seen.load(Ordering::Relaxed);
+            let before = cursor();
+            unsafe { SDL_SetJoystickVirtualAxis(stick, SDL_GAMEPAD_AXIS_LEFTX.0, -26000) };
+            wait(300);
+            unsafe { SDL_SetJoystickVirtualAxis(stick, SDL_GAMEPAD_AXIS_LEFTX.0, 0) };
+            wait(100);
+            let after = cursor();
+            for down in [true, false] {
+                unsafe { SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_EAST.0, down) };
+                wait(300);
+            }
+            let by_b = seen.load(Ordering::Relaxed);
+            while !seen.load(Ordering::Relaxed) {
+                // or the test would hang here
+                if let Ok(mut out) = platform::Output::new() {
+                    out.send(&crate::core::Action::Tap(crate::core::Key::Escape));
+                }
+                wait(300);
+            }
+            (was_open, before, after, by_b)
+        });
+        t.app.pumped(platform::open_test_menu);
+        t.run(200);
+        closed.store(true, Ordering::Relaxed);
+        if let Ok((was_open, before, after, by_b)) = user.join() {
+            let ok = was_open && before.0 - after.0 > 60.0;
+            t.check("stick works while a menu is open", ok, format!("open {was_open}, {before:?} -> {after:?}"));
+            t.check("B closes the menu", was_open && by_b, String::new());
+        }
+        t.run(200);
     }
 
     // Back + Start pauses, and the pointer then stays put

@@ -12,6 +12,8 @@ mod update;
 use crate::core::{Action, Core, Pad, View, btn};
 use detect::{Front, Inspector, Traits, Verdict};
 use sdl3_sys::everything::*;
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -63,6 +65,23 @@ pub struct App {
     typed: String,
 }
 
+/// The app, but only while it waits for the system in `App::pumped`.
+static WAITING: AtomicPtr<App> = AtomicPtr::new(null_mut());
+
+/// While a menu of ours is open (the tray's), the system does not return from handling events
+/// until it is closed. The platform calls this in the meantime, on the main thread.
+fn while_menu_open() {
+    let app = WAITING.swap(null_mut(), Ordering::Relaxed);
+    if !app.is_null() {
+        // `pumped` made this pointer and does not touch the app until the system returns
+        unsafe {
+            SDL_UpdateGamepads();
+            (*app).step();
+        }
+        WAITING.store(app, Ordering::Relaxed);
+    }
+}
+
 impl App {
     /// `watch`: pause by itself when a game is in front.
     fn new(watch: bool) -> Result<Self, String> {
@@ -84,6 +103,7 @@ impl App {
             }
         }
         platform::init_app();
+        platform::init_menus(while_menu_open);
         Ok(Self {
             core: Core::default(),
             pad: input::Controller::none(),
@@ -150,6 +170,14 @@ impl App {
         }
     }
 
+    /// Runs `f`, which may open a menu: `while_menu_open` keeps the controller working then.
+    fn pumped<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        WAITING.store(self, Ordering::Relaxed);
+        let result = f();
+        WAITING.store(null_mut(), Ordering::Relaxed);
+        result
+    }
+
     /// Waits for something to happen, then handles it.
     fn tick(&mut self) {
         let pad = self.pad.read();
@@ -162,13 +190,18 @@ impl App {
             // moving a stick makes events all the time: wait for the clock, not for them
             if wait == 7 {
                 SDL_Delay(wait as u32);
-            } else if SDL_WaitEventTimeout(&mut e, wait) {
+            } else if self.pumped(|| SDL_WaitEventTimeout(&mut e, wait)) {
                 self.event(&e);
             }
-            while SDL_PollEvent(&mut e) {
+            while self.pumped(|| SDL_PollEvent(&mut e)) {
                 self.event(&e);
             }
         }
+        self.step();
+    }
+
+    /// Reads the controller and does what it says.
+    fn step(&mut self) {
         // after a rest, the first step must not cover the whole rest
         let dt = self.last.elapsed().as_secs_f32().min(0.02);
         self.last = Instant::now();

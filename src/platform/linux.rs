@@ -185,6 +185,9 @@ pub fn panel() -> Option<sdl3_sys::rect::SDL_Rect> {
     None
 }
 
+/// The desktop draws the tray menu here, so it does not hold us up.
+pub fn init_menus(_step: fn()) {}
+
 pub fn allowed(_ask: bool) -> bool {
     true
 }

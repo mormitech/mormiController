@@ -5,6 +5,7 @@ use sdl3_sys::rect::SDL_Rect;
 use sdl3_sys::video::*;
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
@@ -235,6 +236,65 @@ pub fn panel() -> Option<SDL_Rect> {
 /// Opens or closes the Start menu (self-test only).
 pub fn press_start() {
     key(VK_LWIN, 0, KEYEVENTF_EXTENDEDKEY);
+}
+
+static STEP: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+static TIMER: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
+    if let Some(step) = STEP.get() {
+        step();
+    }
+}
+
+/// The timer runs only between these two messages, so it costs nothing otherwise.
+unsafe extern "system" fn on_message(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if code >= 0 {
+            match (*(l as *const CWPSTRUCT)).message {
+                WM_ENTERMENULOOP => {
+                    let old = TIMER.swap(SetTimer(null_mut(), 0, USER_TIMER_MINIMUM, Some(on_timer)), Ordering::Relaxed);
+                    if old != 0 {
+                        KillTimer(null_mut(), old);
+                    }
+                }
+                WM_EXITMENULOOP => {
+                    KillTimer(null_mut(), TIMER.swap(0, Ordering::Relaxed));
+                }
+                _ => {}
+            }
+        }
+        CallNextHookEx(null_mut(), code, w, l)
+    }
+}
+
+/// Sees the messages of our own main thread only.
+pub fn init_menus(step: fn()) {
+    let _ = STEP.set(step);
+    unsafe { SetWindowsHookExW(WH_CALLWNDPROC, Some(on_message), null_mut(), GetCurrentThreadId()) };
+}
+
+/// Opens our real tray menu at the pointer, as a right click on the icon does (self-test only).
+pub fn open_test_menu() {
+    let class: Vec<u16> = "SDL_TRAY\0".encode_utf16().collect();
+    unsafe {
+        let mut at: POINT = zeroed();
+        GetCursorPos(&mut at);
+        let mut tray = null_mut();
+        loop {
+            tray = FindWindowExW(null_mut(), tray, class.as_ptr(), null_mut());
+            if tray.is_null() {
+                return;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(tray, &mut pid);
+            if pid == std::process::id() {
+                let place = (at.x as u16 as usize) | (at.y as u16 as usize) << 16;
+                PostMessageW(tray, WM_USER + 1, place, WM_CONTEXTMENU as LPARAM);
+                return;
+            }
+        }
+    }
 }
 
 pub fn allowed(_ask: bool) -> bool {
