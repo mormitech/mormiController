@@ -49,7 +49,7 @@ per letter.
 ![The radial keyboard](docs/keyboard.png)
 
 **The window switcher.** It is the system's own and stays open until you choose: D-pad to move, Back
-or A to go there, or click a window with the pointer. B cancels.
+or A to go there, or click a window with the pointer. B cancels. The stick and the hook move the pointer as usual.
 
 **Games.** When a game that uses the controller is in front, mormiController pauses. No system
 says outright who uses the controller, so it looks for controller libraries in the program's

@@ -9,6 +9,7 @@
 //! * `panel()`: where nothing can be drawn, such as the Start menu
 //! * `CURL`, `CAN_UPDATE`, `run_setup(file)`, `tell(text)`, `ask(text)`: for updates
 //! * `init_menus(step)`: calls `step` again and again while a menu of ours is open
+//! * `own_controller(on)`: keeps the system from acting on the controller by itself
 //! * `front()`: the program in front
 //! * `init_window(window)`: makes an overlay window ignore the mouse
 //! * `attach_console()`: lets a windowed program print to the terminal it was started from

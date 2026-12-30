@@ -58,6 +58,8 @@ pub struct App {
     /// Back + Start during an automatic pause: stay active while this program is in front.
     override_pid: Option<u32>,
     active: bool,
+    /// The system was told to leave the controller to us.
+    owned: bool,
     combo: bool,
     last: Instant,
     quit: bool,
@@ -113,6 +115,7 @@ impl App {
             paused: false,
             override_pid: None,
             active: true,
+            owned: false,
             combo: false,
             last: Instant::now(),
             quit: false,
@@ -217,6 +220,11 @@ impl App {
         if active != self.active {
             self.active = active;
             self.let_go(&pad);
+        }
+        let own = active && self.pad.connected();
+        if own != self.owned {
+            self.owned = own;
+            platform::own_controller(own);
         }
         let mut cursor = (0.0, 0.0);
         unsafe { SDL_GetGlobalMouseState(&mut cursor.0, &mut cursor.1) };

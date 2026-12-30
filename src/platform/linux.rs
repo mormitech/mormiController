@@ -204,6 +204,9 @@ pub fn panel() -> Option<sdl3_sys::rect::SDL_Rect> {
 /// The desktop draws the tray menu here, so it does not hold us up.
 pub fn init_menus(_step: fn()) {}
 
+/// Only Windows steers its own menus with the controller.
+pub fn own_controller(_on: bool) {}
+
 pub fn allowed(_ask: bool) -> bool {
     true
 }

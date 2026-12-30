@@ -255,6 +255,9 @@ pub fn open_test_menu() {
     }
 }
 
+/// Only Windows steers its own menus with the controller.
+pub fn own_controller(_on: bool) {}
+
 pub fn allowed(ask: bool) -> bool {
     unsafe { CGPreflightPostEventAccess() || (ask && CGRequestPostEventAccess()) }
 }

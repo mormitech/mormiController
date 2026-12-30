@@ -193,11 +193,9 @@ pub struct Core {
 
 impl Core {
     pub fn view(&self) -> View {
-        if self.switcher {
-            View::Hidden
-        } else if let Some(h) = &self.hook {
+        if let Some(h) = &self.hook {
             View::Hook { anchor: h.anchor }
-        } else if self.keyboard {
+        } else if self.keyboard && !self.switcher {
             View::Keyboard { group: self.group, shift: self.shift, symbols: self.symbols }
         } else {
             View::Hidden
@@ -308,9 +306,9 @@ impl Core {
         }
 
         if self.switcher {
-            // the pointer and a left click work, nothing else
+            // the pointer, the hook and a left click work, nothing else
             let only = Pad { rs: (0.0, 0.0), ..*pad };
-            self.pointer_step(&only, 0, (true, rt_was), dt, pos, scale, &mut out);
+            self.pointer_step(&only, 0, (lt_was, rt_was), dt, pos, scale, &mut out);
             if self.closing.is_none() && pressed & btn::A != 0 {
                 self.closing = Some(0.0);
             } else if self.closing.is_none() && pressed & btn::B != 0 {
@@ -334,6 +332,7 @@ impl Core {
     }
 
     fn keyboard_step(&mut self, pad: &Pad, pressed: u32, rt_was: bool, dt: f32, out: &mut Vec<Action>) {
+        self.hook = None; // one from the switcher
         self.group = group_at(pad.ls);
         self.shift = self.lt_down;
         self.symbols = pad.buttons & btn::RB != 0;
@@ -582,6 +581,18 @@ mod tests {
         assert_eq!(press(&mut c, btn::BACK), [open]);
         assert_eq!(c.release(&pad()).last(), Some(&close));
         assert_eq!(press(&mut c, btn::A), [Action::Tap(Key::Enter)]);
+        // the hook works in it, and then A and B are the hook's
+        assert_eq!(press(&mut c, btn::BACK), [open]);
+        let (mut at2, pulled) = ((500.0, 500.0), Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() });
+        run(&mut c, pulled, 80, &mut at2);
+        assert_eq!(at2, (590.0, 500.0));
+        run(&mut c, Pad { buttons: btn::A, ..pulled }, 80, &mut at2);
+        assert_eq!(at2, (680.0, 500.0));
+        run(&mut c, Pad { buttons: btn::B, ..pulled }, 80, &mut at2);
+        assert_eq!((at2, c.view(), c.switcher), ((680.0, 500.0), View::Hidden, true));
+        run(&mut c, pad(), 5, &mut at2);
+        assert_eq!(run(&mut c, Pad { buttons: btn::BACK, ..pad() }, 2, &mut at2), []);
+        assert_eq!(run(&mut c, pad(), 2, &mut at2), [close]);
         // a click on a window in it: the click first, Alt later
         assert_eq!(press(&mut c, btn::BACK), [open]);
         let mut sent = run(&mut c, Pad { rt: 1.0, ..pad() }, 5, &mut at);

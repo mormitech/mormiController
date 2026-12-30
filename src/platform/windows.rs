@@ -5,6 +5,7 @@ use sdl3_sys::rect::SDL_Rect;
 use sdl3_sys::video::*;
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -261,7 +262,7 @@ pub fn press_start() {
     key(VK_LWIN, 0, KEYEVENTF_EXTENDEDKEY);
 }
 
-static STEP: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+static STEP: OnceLock<fn()> = OnceLock::new();
 static TIMER: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "system" fn on_timer(_: HWND, _: u32, _: usize, _: u32) {
@@ -318,6 +319,48 @@ pub fn open_test_menu() {
             }
         }
     }
+}
+
+static OWN: OnceLock<u32> = OnceLock::new();
+
+unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let gamepad = VK_GAMEPAD_A as u32..=VK_GAMEPAD_RIGHT_THUMBSTICK_LEFT as u32;
+        if code >= 0 && gamepad.contains(&(*(l as *const KBDLLHOOKSTRUCT)).vkCode) {
+            return 1; // swallowed
+        }
+        CallNextHookEx(null_mut(), code, w, l)
+    }
+}
+
+/// Windows turns the controller into key presses of its own (VK_GAMEPAD_...) for the window
+/// switcher, the Start menu and Store apps: the stick would move the selection as well as the
+/// pointer, and the D-pad would move twice. While we are in charge those keys are swallowed.
+/// Games are not affected: they read the controller itself, and we are paused then anyway.
+pub fn own_controller(on: bool) {
+    // a thread of its own: every key press waits for the hook to answer
+    let thread = *OWN.get_or_init(|| {
+        let (tell, hear) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            let mut m: MSG = zeroed();
+            PeekMessageW(&mut m, null_mut(), 0, 0, PM_NOREMOVE); // makes the message queue
+            let _ = tell.send(GetCurrentThreadId());
+            let mut hook: HHOOK = null_mut();
+            while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+                if m.message != WM_APP {
+                    continue;
+                }
+                if m.wParam != 0 && hook.is_null() {
+                    hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), null_mut(), 0);
+                } else if m.wParam == 0 && !hook.is_null() {
+                    UnhookWindowsHookEx(hook);
+                    hook = null_mut();
+                }
+            }
+        });
+        hear.recv().unwrap_or(0)
+    });
+    unsafe { PostThreadMessageW(thread, WM_APP, on as usize, 0) };
 }
 
 pub fn allowed(_ask: bool) -> bool {
