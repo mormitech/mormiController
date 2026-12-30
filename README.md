@@ -3,7 +3,7 @@
 Use your computer with a game controller: move the pointer, click, scroll and type from the
 sofa. Free and open source, for **Windows, macOS and Linux**.
 
-Status: **0.3, a proof of concept.** There is a Windows installer; on macOS and Linux build it
+Status: **0.4, a proof of concept.** There is a Windows installer; on macOS and Linux build it
 yourself for now. See [PLAN.md](PLAN.md) for where this is going.
 
 ## Download
@@ -32,7 +32,8 @@ Names as on an Xbox controller.
 | Right stick | scroll | |
 | D-pad | arrow keys | arrow keys |
 | Left stick click | open the keyboard | close it |
-| Back + Start | pause, resume | |
+| Back (View) | open the window switcher (Alt+Tab), again to go to the chosen window | |
+| Back + Start (View + Menu) | pause, resume | |
 
 **The hook.** Hold LT and the pointer is nailed down, with the left stick pulling it away on a
 rubber band. Let go of the stick and it springs back; let go of LT and it stays where it is, until you
@@ -45,6 +46,9 @@ on LT gives a long band, a full pull a short and precise one.
 per letter.
 
 ![The radial keyboard](docs/keyboard.png)
+
+**The window switcher.** It is the system's own and stays open until you choose: D-pad to move, Back
+or A to go there, or click a window with the pointer. B cancels.
 
 **Games.** When a game that uses the controller is in front, mormiController pauses. No system
 says outright who uses the controller, so it looks for controller libraries in the program's

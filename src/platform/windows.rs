@@ -35,6 +35,18 @@ fn key(vk: u16, scan: u16, flags: u32) {
     unsafe { SendInput(2, both.as_ptr(), size_of::<INPUT>() as i32) };
 }
 
+fn alt(down: bool) {
+    let ki = KEYBDINPUT {
+        wVk: VK_LMENU,
+        wScan: 0x38,
+        dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
+        time: 0,
+        dwExtraInfo: 0,
+    };
+    let input = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } };
+    unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+}
+
 impl Output {
     pub fn new() -> Result<Self, String> {
         Ok(Self::default())
@@ -87,6 +99,12 @@ impl Output {
                 };
                 let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
                 key(vk, scan, flags);
+            }
+            Action::Switcher(open) => {
+                alt(open);
+                if open {
+                    key(VK_TAB, 0x0f, 0);
+                }
             }
             Action::Char(c) => {
                 for unit in c.encode_utf16(&mut [0; 2]) {
@@ -233,6 +251,11 @@ pub fn panel() -> Option<SDL_Rect> {
     }
 }
 
+/// (self-test only)
+pub fn alt_is_down() -> bool {
+    unsafe { GetAsyncKeyState(VK_MENU as i32) < 0 }
+}
+
 /// Opens or closes the Start menu (self-test only).
 pub fn press_start() {
     key(VK_LWIN, 0, KEYEVENTF_EXTENDEDKEY);
@@ -325,8 +348,9 @@ pub fn front() -> Option<Front> {
             CloseHandle(process);
         }
         let class = class_of(hwnd);
-        // the desktop itself covers the screen too
-        if class != "Progman" && class != "WorkerW" {
+        // the desktop itself covers the screen too, and so does the window switcher
+        let shell = ["Progman", "WorkerW", "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "ForegroundStaging"];
+        if !shell.contains(&class.as_str()) {
             let mut state = 0;
             let exclusive = SHQueryUserNotificationState(&mut state) == 0
                 && state == QUNS_RUNNING_D3D_FULL_SCREEN;

@@ -43,7 +43,7 @@ Start-Sleep 3
 Save-Screen 'taskmgr'
 $test = Start-Process $exe selftest -PassThru -RedirectStandardOutput shots\selftest.txt -RedirectStandardError shots\selftest-err.txt
 $null = $test.Handle # or the exit code gets lost
-for ($i = 0; -not $test.HasExited -and $i -lt 60; $i++) {
+for ($i = 0; -not $test.HasExited -and $i -lt 80; $i++) {
   Start-Sleep -Milliseconds 700
   Save-Screen ('{0:d2}' -f $i)
 }

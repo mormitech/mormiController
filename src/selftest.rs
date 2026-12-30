@@ -169,6 +169,13 @@ pub fn run() -> Result<(), String> {
     t.run(100);
 
     // typing goes to a window of our own, and only if it really has the focus
+    let other = unsafe {
+        let w = SDL_CreateWindow(c"another window".as_ptr(), 420, 120, SDL_WindowFlags(0));
+        SDL_SetWindowPosition(w, screen.x + 80, screen.y + 80);
+        SDL_RaiseWindow(w);
+        w
+    };
+    t.run(500);
     let window = unsafe {
         let w = SDL_CreateWindow(c"mormiController self-test".as_ptr(), 420, 120, SDL_WindowFlags(0));
         SDL_StartTextInput(w);
@@ -225,6 +232,54 @@ pub fn run() -> Result<(), String> {
         t.check("keyboard closes", t.app.core.view() == View::Hidden, String::new());
     } else {
         println!("skip typing: the test window did not get the focus");
+    }
+
+    // the window switcher: Back opens it, Back again goes to the other window, B cancels
+    if focus(window) {
+        let own = std::process::id();
+        // a Mac switches between programs, not windows
+        let away = |w| {
+            if cfg!(target_os = "macos") {
+                platform::front().is_some_and(|f| f.pid != own)
+            } else {
+                unsafe { SDL_GetKeyboardFocus() == w }
+            }
+        };
+        let back = SDL_GAMEPAD_BUTTON_BACK;
+        t.tap(back);
+        t.run(700);
+        t.tap(SDL_GAMEPAD_BUTTON_EAST);
+        t.run(700);
+        t.check("B cancels the switcher", focus(window), String::new());
+        t.tap(back);
+        t.run(1400); // time to look at it
+        let front = platform::front();
+        t.tap(back);
+        t.run(700);
+        t.check("Back switches to the other window", away(other), format!("while open: {front:?}"));
+        #[cfg(not(target_os = "macos"))]
+        {
+            t.tap(back);
+            t.run(500);
+            t.tap(SDL_GAMEPAD_BUTTON_SOUTH);
+            t.run(700);
+            t.check("A picks a window", focus(window), String::new());
+        }
+        #[cfg(windows)]
+        {
+            t.tap(back);
+            t.run(500);
+            t.tap(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+            t.run(200);
+            t.tap(back);
+            t.run(700);
+            let front = platform::front().is_some_and(|f| f.pid != own);
+            t.check("the D-pad moves on to the third window", front, String::new());
+            let alt = platform::alt_is_down();
+            t.check("Alt is not stuck", !alt, String::new());
+        }
+    } else {
+        println!("skip the switcher: the test window did not get the focus");
     }
 
     #[cfg(windows)]
@@ -313,7 +368,10 @@ pub fn run() -> Result<(), String> {
     t.check("resumed", t.app.pause_reason().is_none(), String::new());
 
     t.app.out.send(&crate::core::Action::MoveTo(start.0, start.1));
-    unsafe { SDL_DestroyWindow(window) };
+    unsafe {
+        SDL_DestroyWindow(window);
+        SDL_DestroyWindow(other);
+    }
     match t.failed {
         0 => Ok(()),
         n => Err(format!("{n} checks failed")),

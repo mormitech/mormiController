@@ -51,11 +51,14 @@ pub enum Key {
 pub enum Action {
     MoveTo(f32, f32),
     Button(Mouse, bool),
-    /// Press and release. Keys are never held, so none can get stuck.
+    /// Press and release. Only the switcher holds a key.
     Tap(Key),
     Char(char),
     /// Wheel notches, fractions allowed; y up, x right.
     Scroll(f32, f32),
+    /// The system's window switcher. True: hold Alt (Command on a Mac) and press Tab. False:
+    /// let go of it, which goes to the chosen window.
+    Switcher(bool),
 }
 
 /// What the overlay has to show.
@@ -100,6 +103,8 @@ const HOOK_LONG: f32 = 300.0; // band length at a light pull, 100% scale
 const HOOK_SHORT: f32 = 90.0; // and at a full pull
 const SPRING: f32 = 28.0; // how fast the band pulls, 1/s
 const LOCK_DEGREES: f32 = 6.0;
+/// Between the click or Esc and letting go of Alt: the switcher has to see them first.
+const SWITCHER_CLOSE: f32 = 0.15;
 const REPEAT_DELAY: f32 = 0.4;
 const REPEAT_EVERY: f32 = 0.045;
 
@@ -172,6 +177,11 @@ pub struct Core {
     /// A hook ended with the stick still tilted: it moves nothing until it is let go.
     parked: bool,
     keyboard: bool,
+    /// Back is down, and Start was not (both together pause).
+    back_alone: bool,
+    switcher: bool,
+    /// The switcher closes when this has run out.
+    closing: Option<f32>,
     lt_down: bool,
     rt_down: bool,
     held: Vec<Mouse>,
@@ -183,7 +193,9 @@ pub struct Core {
 
 impl Core {
     pub fn view(&self) -> View {
-        if let Some(h) = &self.hook {
+        if self.switcher {
+            View::Hidden
+        } else if let Some(h) = &self.hook {
             View::Hook { anchor: h.anchor }
         } else if self.keyboard {
             View::Keyboard { group: self.group, shift: self.shift, symbols: self.symbols }
@@ -195,7 +207,10 @@ impl Core {
     /// Lets go of everything, for pausing or a lost controller. Buttons that are down now do
     /// nothing until they are pressed again.
     pub fn release(&mut self, pad: &Pad) -> Vec<Action> {
-        let out = self.held.drain(..).map(|m| Action::Button(m, false)).collect();
+        let mut out: Vec<_> = self.held.drain(..).map(|m| Action::Button(m, false)).collect();
+        if self.switcher {
+            out.extend([Action::Tap(Key::Escape), Action::Switcher(false)]);
+        }
         *self = Core {
             prev: pad.buttons,
             lt_down: pad.lt > RELEASE,
@@ -242,7 +257,23 @@ impl Core {
             self.parked = true;
             pressed &= !cancel;
         }
-        if pressed & btn::LS != 0 {
+        // it counts when it is let go, because Back + Start is something else
+        if pressed & btn::BACK != 0 {
+            self.back_alone = true;
+        }
+        self.back_alone &= pad.buttons & btn::START == 0;
+        if released & btn::BACK != 0 && std::mem::take(&mut self.back_alone) {
+            if self.switcher {
+                self.switcher = false;
+                self.closing = None;
+                out.push(Action::Switcher(false));
+            } else if self.held.is_empty() {
+                self.switcher = true;
+                self.parked |= self.hook.take().is_some();
+                out.push(Action::Switcher(true));
+            }
+        }
+        if pressed & btn::LS != 0 && !self.switcher {
             self.keyboard = !self.keyboard;
             self.hook = None;
         }
@@ -264,10 +295,31 @@ impl Core {
             }
         }
         if rt_was && !self.rt_down {
+            if self.switcher && self.held.contains(&Mouse::Left) {
+                self.closing = Some(SWITCHER_CLOSE); // a window was clicked
+            }
             self.mouse(&mut out, Mouse::Left, false);
         }
 
-        if self.keyboard {
+        if self.switcher {
+            // the pointer and a left click work, nothing else
+            let only = Pad { rs: (0.0, 0.0), ..*pad };
+            self.pointer_step(&only, 0, (true, rt_was), dt, pos, scale, &mut out);
+            if self.closing.is_none() && pressed & btn::A != 0 {
+                self.closing = Some(0.0);
+            } else if self.closing.is_none() && pressed & btn::B != 0 {
+                out.push(Action::Tap(Key::Escape));
+                self.closing = Some(SWITCHER_CLOSE);
+            }
+            if let Some(left) = &mut self.closing {
+                *left -= dt;
+                if *left <= 0.0 {
+                    self.switcher = false;
+                    self.closing = None;
+                    out.push(Action::Switcher(false));
+                }
+            }
+        } else if self.keyboard {
             self.keyboard_step(pad, pressed, rt_was, dt, &mut out);
         } else {
             self.pointer_step(pad, pressed, (lt_was, rt_was), dt, pos, scale, &mut out);
@@ -476,6 +528,38 @@ mod tests {
             run(&mut c, Pad { lt: 1.0, ..pad() }, 5, &mut at);
             assert_eq!(run(&mut c, Pad { lt: 1.0, buttons: button, ..pad() }, 2, &mut at).len(), 1);
         }
+    }
+
+    #[test]
+    fn back_toggles_the_window_switcher() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        let with = |buttons| Pad { buttons, ..pad() };
+        let mut press = |c: &mut Core, b| {
+            let mut sent = run(c, with(b), 5, &mut at);
+            sent.extend(run(c, pad(), 30, &mut at));
+            sent
+        };
+        let (open, close) = (Action::Switcher(true), Action::Switcher(false));
+        assert_eq!(press(&mut c, btn::BACK), [open]);
+        assert_eq!(press(&mut c, btn::RIGHT), [Action::Tap(Key::Right)]);
+        assert_eq!(press(&mut c, btn::X | btn::LS), [], "nothing else works meanwhile");
+        assert_eq!(press(&mut c, btn::BACK), [close]);
+        // A picks without sending Enter, B cancels
+        assert_eq!(press(&mut c, btn::BACK), [open]);
+        assert_eq!(press(&mut c, btn::A), [close]);
+        assert_eq!(press(&mut c, btn::BACK), [open]);
+        assert_eq!(press(&mut c, btn::B), [Action::Tap(Key::Escape), close]);
+        // with Start it is the pause, in either order
+        assert_eq!(press(&mut c, btn::BACK | btn::START), []);
+        // and a pause never leaves Alt down
+        assert_eq!(press(&mut c, btn::BACK), [open]);
+        assert_eq!(c.release(&pad()).last(), Some(&close));
+        assert_eq!(press(&mut c, btn::A), [Action::Tap(Key::Enter)]);
+        // a click on a window in it: the click first, Alt later
+        assert_eq!(press(&mut c, btn::BACK), [open]);
+        let mut sent = run(&mut c, Pad { rt: 1.0, ..pad() }, 5, &mut at);
+        sent.extend(run(&mut c, pad(), 30, &mut at));
+        assert_eq!(sent, [Action::Button(Mouse::Left, true), Action::Button(Mouse::Left, false), close]);
     }
 
     #[test]
