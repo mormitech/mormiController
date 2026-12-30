@@ -14,8 +14,13 @@ taking the focus, that "Hi ő" arrives in a window as typed text, and that Back 
 | System | How | Result |
 |---|---|---|
 | macOS 27, Apple silicon | on a real desktop | all passed |
-| Windows | GitHub's Windows machine, from the installed program | see the latest [Build](https://github.com/mormitech/mormiController/actions/workflows/build.yml) |
-| Linux, X11 | GitHub's Ubuntu machine, Xvfb and openbox | see the latest [Build](https://github.com/mormitech/mormiController/actions/workflows/build.yml) |
+| Windows | GitHub's Windows machine, from the installed program | all passed; screenshots show the overlay |
+| Linux, X11 | GitHub's Ubuntu machine, Xvfb and openbox | all passed, but the overlay does not show in the screenshots |
+
+On Windows the installer was checked too: it installs without admin rights, starts the program at
+login, and uninstalls cleanly. At rest, without a controller, the program uses about 0% of the
+processor and 5 MB of memory. The same checks run on every
+[build](https://github.com/mormitech/mormiController/actions/workflows/build.yml).
 
 Found on the way: on macOS the program must declare itself a menu bar ("accessory") app, or its
 windows can never become active.
@@ -39,4 +44,4 @@ right with a game running.
 * Real controllers: background reading, reconnecting, gyro directions and speed.
 * Real games on Windows, with and without anti-cheat; full-screen video.
 * macOS: whether the system's list of who opened a device helps (needs a real controller).
-* Wayland.
+* Linux: whether the overlay is really missing or only absent from the screenshots; Wayland.

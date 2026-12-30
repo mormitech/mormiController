@@ -55,8 +55,8 @@ controllers do not).
 
 * On Windows, programs running as administrator ignore it.
 * Nothing can be configured yet, and there are no word suggestions.
-* Linux: X11 only.
-* The virtual-controller tests pass; it has seen few real controllers.
+* Linux: X11 only, and the overlay has not been seen working yet.
+* It is tested with a virtual controller only, not yet with a real one or with real games.
 
 ## Build
 
