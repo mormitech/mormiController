@@ -43,7 +43,7 @@ Start-Sleep 3
 Save-Screen 'taskmgr'
 $test = Start-Process $exe selftest -PassThru -RedirectStandardOutput shots\selftest.txt -RedirectStandardError shots\selftest-err.txt
 $null = $test.Handle # or the exit code gets lost
-for ($i = 0; -not $test.HasExited -and $i -lt 80; $i++) {
+for ($i = 0; -not $test.HasExited -and $i -lt 100; $i++) {
   Start-Sleep -Milliseconds 700
   Save-Screen ('{0:d2}' -f $i)
 }
@@ -93,6 +93,7 @@ Start-Sleep 5
 $first.Refresh(); $used = $first.TotalProcessorTime.TotalMilliseconds - $cpu
 "at rest: $([math]::Round($used / 50, 2))% of one core, $([math]::Round($first.PrivateMemorySize64 / 1MB)) MB"
 
+Start-Process $exe 'render', 'shots' -Wait # for the README
 Start-Process $exe 'probe', '--once' -Wait -RedirectStandardOutput shots\probe.txt
 Get-Content shots\probe.txt
 

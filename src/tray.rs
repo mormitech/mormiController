@@ -1,5 +1,6 @@
 //! The icon in the tray (menu bar on macOS) and its menu.
 
+use crate::core::Settings;
 use crate::update::State;
 use crate::{overlay, platform};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder};
@@ -14,6 +15,7 @@ pub enum Click {
     Quit,
     Check,
     Update,
+    Settings(Settings),
 }
 
 static CLICKED: AtomicU32 = AtomicU32::new(0);
@@ -23,6 +25,9 @@ const PAGE: u32 = 4;
 const QUIT: u32 = 8;
 const CHECK: u32 = 16;
 const UPDATE: u32 = 32;
+const TRIGGERS: u32 = 64;
+const SWAP_A: u32 = 128;
+const COMBO: u32 = 256;
 
 unsafe extern "C" fn on_click(which: *mut c_void, _entry: *mut SDL_TrayEntry) {
     CLICKED.fetch_or(which as usize as u32, Ordering::Relaxed);
@@ -33,6 +38,9 @@ pub struct Tray {
     status: *mut SDL_TrayEntry,
     pause: *mut SDL_TrayEntry,
     login: *mut SDL_TrayEntry,
+    /// In the order of the constants: triggers, A, combo.
+    settings: [*mut SDL_TrayEntry; 3],
+    settings_shown: Settings,
     check: *mut SDL_TrayEntry,
     update: *mut SDL_TrayEntry,
     shown: (String, bool),
@@ -55,6 +63,8 @@ impl Tray {
                 status: null_mut(),
                 pause: null_mut(),
                 login: null_mut(),
+                settings: [null_mut(); 3],
+                settings_shown: Settings::default(),
                 check: null_mut(),
                 update: null_mut(),
                 shown: Default::default(),
@@ -80,7 +90,12 @@ impl Tray {
                 entry
             };
             tray.status = add(c"starting", SDL_TRAYENTRY_BUTTON | SDL_TRAYENTRY_DISABLED, 0);
-            tray.pause = add(c"Paused (Back + Start)", SDL_TRAYENTRY_CHECKBOX, PAUSE);
+            tray.pause = add(c"Paused", SDL_TRAYENTRY_CHECKBOX, PAUSE);
+            tray.settings = [
+                add(c"Swap LT and RT", SDL_TRAYENTRY_CHECKBOX, TRIGGERS),
+                add(c"Swap A and the left click trigger", SDL_TRAYENTRY_CHECKBOX, SWAP_A),
+                add(c"Pause with View + right stick click", SDL_TRAYENTRY_CHECKBOX, COMBO),
+            ];
             tray.login = add(c"Start at login", SDL_TRAYENTRY_CHECKBOX, LOGIN);
             tray.check = add(c"Check for updates", SDL_TRAYENTRY_BUTTON, CHECK);
             tray.update = add(c"Update", SDL_TRAYENTRY_BUTTON | SDL_TRAYENTRY_DISABLED, UPDATE);
@@ -120,6 +135,14 @@ impl Tray {
         if clicked & QUIT != 0 {
             return Some(Click::Quit);
         }
+        if clicked & (TRIGGERS | SWAP_A | COMBO) != 0 {
+            let now = self.settings_shown;
+            return Some(Click::Settings(Settings {
+                swap_triggers: now.swap_triggers ^ (clicked & TRIGGERS != 0),
+                swap_a: now.swap_a ^ (clicked & SWAP_A != 0),
+                other_combo: now.other_combo ^ (clicked & COMBO != 0),
+            }));
+        }
         if clicked & CHECK != 0 {
             return Some(Click::Check);
         }
@@ -131,6 +154,18 @@ impl Tray {
             return Some(Click::Pause);
         }
         None
+    }
+
+    pub fn show_settings(&mut self, s: Settings) {
+        if self.settings_shown == s {
+            return;
+        }
+        self.settings_shown = s;
+        for (entry, on) in self.settings.into_iter().zip([s.swap_triggers, s.swap_a, s.other_combo]) {
+            if !entry.is_null() {
+                unsafe { SDL_SetTrayEntryChecked(entry, on) };
+            }
+        }
     }
 
     pub fn show_update(&mut self, state: &State) {

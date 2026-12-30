@@ -1,10 +1,11 @@
-use crate::core::{Action, Key, Mouse};
+use crate::core::{Action, Key, Mouse, WindowOp, mods};
 use crate::detect::Front;
 use core_foundation::base::{CFType, TCFType};
+use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::runloop::{CFRunLoop, CFRunLoopTimer, CFRunLoopTimerRef};
-use core_foundation::string::CFString;
+use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
 use core_graphics::event::*;
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
@@ -25,8 +26,8 @@ pub struct Output {
     held: Option<Mouse>,
     last_click: Option<(Instant, CGPoint, Mouse, i64)>,
     wheel: (f32, f32),
-    /// Command is held, for the program switcher.
-    command: bool,
+    /// Modifiers that are down.
+    mods: u8,
 }
 
 impl Output {
@@ -34,17 +35,46 @@ impl Output {
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
             .map_err(|_| "no event source".to_string())?;
         let at = CGEvent::new(source.clone()).map(|e| e.location()).unwrap_or(CGPoint::new(0., 0.));
-        Ok(Self { source, at, held: None, last_click: None, wheel: (0., 0.), command: false })
+        Ok(Self { source, at, held: None, last_click: None, wheel: (0., 0.), mods: 0 })
     }
 
     fn here(&self) -> CGPoint {
         CGEvent::new(self.source.clone()).map(|e| e.location()).unwrap_or(self.at)
     }
 
+    fn flags(&self) -> CGEventFlags {
+        let mut flags = CGEventFlags::CGEventFlagNull;
+        for (bit, flag) in [
+            (mods::CTRL, CGEventFlags::CGEventFlagControl),
+            (mods::SHIFT, CGEventFlags::CGEventFlagShift),
+            (mods::ALT, CGEventFlags::CGEventFlagAlternate),
+            (mods::SUPER, CGEventFlags::CGEventFlagCommand),
+        ] {
+            if self.mods & bit != 0 {
+                flags |= flag;
+            }
+        }
+        flags
+    }
+
+    /// Holds modifier keys or lets go of them.
+    fn hold(&mut self, bits: u8, down: bool) {
+        for (bit, code) in [(mods::CTRL, 59), (mods::SHIFT, 56), (mods::ALT, 58), (mods::SUPER, 55)] {
+            if bits & bit == 0 {
+                continue;
+            }
+            self.mods = if down { self.mods | bit } else { self.mods & !bit };
+            if let Ok(e) = CGEvent::new_keyboard_event(self.source.clone(), code, down) {
+                e.set_flags(self.flags());
+                e.post(CGEventTapLocation::HID);
+            }
+        }
+    }
+
     fn key(&self, code: u16, down: bool) {
         if let Ok(e) = CGEvent::new_keyboard_event(self.source.clone(), code, down) {
-            if self.command {
-                e.set_flags(e.get_flags() | CGEventFlags::CGEventFlagCommand);
+            if self.mods != 0 {
+                e.set_flags(e.get_flags() | self.flags());
             }
             e.post(CGEventTapLocation::HID);
         }
@@ -59,6 +89,9 @@ impl Output {
         if let Ok(e) = CGEvent::new_mouse_event(self.source.clone(), kind, at, button) {
             if clicks > 0 {
                 e.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, clicks);
+            }
+            if self.mods != 0 {
+                e.set_flags(self.flags());
             }
             e.post(CGEventTapLocation::HID);
         }
@@ -113,27 +146,34 @@ impl Output {
                     Key::Down => 125,
                     Key::Left => 123,
                     Key::Right => 124,
+                    Key::Tab => 48,
+                    Key::Delete => 117,
+                    Key::Home => 115,
+                    Key::End => 119,
+                    Key::PageUp => 116,
+                    Key::PageDown => 121,
+                    Key::F(n) => [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111][n as usize - 1],
                 };
                 self.key(code, true);
                 self.key(code, false);
             }
             Action::Switcher(open) => {
-                const COMMAND: u16 = 55;
                 const TAB: u16 = 48;
-                self.command = open;
+                self.hold(mods::SUPER, open);
                 if open {
-                    self.key(COMMAND, true);
                     self.key(TAB, true);
                     self.key(TAB, false);
-                } else if let Ok(e) = CGEvent::new_keyboard_event(self.source.clone(), COMMAND, false) {
-                    e.set_flags(CGEventFlags::CGEventFlagNull);
-                    e.post(CGEventTapLocation::HID);
                 }
             }
+            Action::Mods(bits, down) => self.hold(bits, down),
+            Action::Window(op) => window(op),
             Action::Char(c) => {
+                // programs look at the character; some look at the key too
+                const KEYS: &str = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.";
+                let code = KEYS.find(c).filter(|_| self.mods != 0 && c.is_ascii()).unwrap_or(0) as u16;
                 for down in [true, false] {
-                    if let Ok(e) = CGEvent::new_keyboard_event(self.source.clone(), 0, down) {
-                        e.set_flags(CGEventFlags::CGEventFlagNull);
+                    if let Ok(e) = CGEvent::new_keyboard_event(self.source.clone(), code, down) {
+                        e.set_flags(self.flags());
                         e.set_string(&c.to_string());
                         e.post(CGEventTapLocation::HID);
                     }
@@ -157,6 +197,61 @@ impl Output {
                         e.post(CGEventTapLocation::HID);
                     }
                 }
+            }
+        }
+    }
+}
+
+type Element = *const std::ffi::c_void;
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXUIElementCreateApplication(pid: i32) -> Element;
+    fn AXUIElementCopyAttributeValue(e: Element, name: CFStringRef, value: *mut Element) -> i32;
+    fn AXUIElementSetAttributeValue(e: Element, name: CFStringRef, value: Element) -> i32;
+    fn AXUIElementPerformAction(e: Element, name: CFStringRef) -> i32;
+}
+
+/// Acts on the focused window of the active program, through the accessibility interface that
+/// we have the permission for anyway: keys for it differ between programs.
+fn window(op: WindowOp) {
+    unsafe {
+        let space: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let app: *mut AnyObject = msg_send![space, frontmostApplication];
+        if app.is_null() {
+            return;
+        }
+        let pid: i32 = msg_send![app, processIdentifier];
+        let get = |from: &CFType, name: &'static str| {
+            let name = CFString::from_static_string(name);
+            let mut value: Element = std::ptr::null();
+            let e = AXUIElementCopyAttributeValue(from.as_CFTypeRef(), name.as_concrete_TypeRef(), &mut value);
+            (e == 0 && !value.is_null()).then(|| CFType::wrap_under_create_rule(value))
+        };
+        let set = |on: &CFType, name: &'static str, value: bool| {
+            let name = CFString::from_static_string(name);
+            let value = if value { CFBoolean::true_value() } else { CFBoolean::false_value() };
+            AXUIElementSetAttributeValue(on.as_CFTypeRef(), name.as_concrete_TypeRef(), value.as_CFTypeRef());
+        };
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return;
+        }
+        let app = CFType::wrap_under_create_rule(app);
+        let Some(window) = get(&app, "AXFocusedWindow") else { return };
+        let press = |name| {
+            if let Some(button) = get(&window, name) {
+                let action = CFString::from_static_string("AXPress");
+                AXUIElementPerformAction(button.as_CFTypeRef(), action.as_concrete_TypeRef());
+            }
+        };
+        match op {
+            WindowOp::Minimize => set(&window, "AXMinimized", true),
+            WindowOp::Maximize => press("AXZoomButton"),
+            WindowOp::Close => press("AXCloseButton"),
+            WindowOp::FullScreen => {
+                let on = get(&window, "AXFullScreen").and_then(|v| v.downcast::<CFBoolean>());
+                set(&window, "AXFullScreen", !on.is_some_and(bool::from));
             }
         }
     }

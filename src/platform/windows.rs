@@ -1,4 +1,4 @@
-use crate::core::{Action, Key, Mouse};
+use crate::core::{Action, Key, Mouse, WindowOp, mods};
 use crate::detect::Front;
 use sdl3_sys::properties::SDL_GetPointerProperty;
 use sdl3_sys::rect::SDL_Rect;
@@ -18,6 +18,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 #[derive(Default)]
 pub struct Output {
     wheel: (f32, f32),
+    /// Modifiers that are down, and whether a key was pressed meanwhile.
+    mods: u8,
+    used: bool,
 }
 
 fn mouse(dx: i32, dy: i32, data: i32, flags: u32) {
@@ -36,11 +39,11 @@ fn key(vk: u16, scan: u16, flags: u32) {
     unsafe { SendInput(2, both.as_ptr(), size_of::<INPUT>() as i32) };
 }
 
-fn alt(down: bool) {
+fn hold(vk: u16, scan: u16, flags: u32, down: bool) {
     let ki = KEYBDINPUT {
-        wVk: VK_LMENU,
-        wScan: 0x38,
-        dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
+        wVk: vk,
+        wScan: scan,
+        dwFlags: flags | if down { 0 } else { KEYEVENTF_KEYUP },
         time: 0,
         dwExtraInfo: 0,
     };
@@ -48,7 +51,52 @@ fn alt(down: bool) {
     unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
 }
 
+fn alt(down: bool) {
+    hold(VK_LMENU, 0x38, 0, down);
+}
+
+/// Acts on the window in front, but never on the desktop or the taskbar.
+fn window(op: WindowOp) {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let shell = ["Progman", "WorkerW", "Shell_TrayWnd", "Windows.UI.Core.CoreWindow", ""];
+        if hwnd.is_null() || shell.contains(&class_of(hwnd).as_str()) {
+            return;
+        }
+        let command = match op {
+            WindowOp::Minimize => SC_MINIMIZE,
+            WindowOp::Maximize if IsZoomed(hwnd) != 0 => SC_RESTORE,
+            WindowOp::Maximize => SC_MAXIMIZE,
+            WindowOp::Close => SC_CLOSE,
+            // there is no command for it; most programs that can do it listen to F11
+            WindowOp::FullScreen => return key(VK_F11, 0x57, 0),
+        };
+        PostMessageW(hwnd, WM_SYSCOMMAND, command as usize, 0);
+    }
+}
+
 impl Output {
+    /// A character as the key of the layout in front, so that Ctrl + C is what programs expect.
+    fn shortcut(&self, c: char) {
+        let found = unsafe {
+            let thread = GetWindowThreadProcessId(GetForegroundWindow(), null_mut());
+            VkKeyScanExW(c as u32 as u16, GetKeyboardLayout(thread))
+        };
+        let (vk, shift) = if found == -1 {
+            (c.to_ascii_uppercase() as u16, false)
+        } else {
+            (found as u16 & 0xff, found & 0x100 != 0 && self.mods & mods::SHIFT == 0)
+        };
+        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+        if shift {
+            hold(VK_LSHIFT, 0x2a, 0, true);
+        }
+        key(vk, scan, 0);
+        if shift {
+            hold(VK_LSHIFT, 0x2a, 0, false);
+        }
+    }
+
     pub fn new() -> Result<Self, String> {
         Ok(Self::default())
     }
@@ -88,7 +136,27 @@ impl Output {
                     (Mouse::Middle, false) => MOUSEEVENTF_MIDDLEUP,
                 },
             ),
+            Action::Window(op) => window(op),
+            Action::Mods(bits, down) => {
+                if !down && !self.used && bits & (mods::ALT | mods::SUPER) != 0 {
+                    // let go of alone, they open a menu: an unassigned key prevents it
+                    key(0xe8, 0, 0);
+                }
+                for (bit, vk, scan, flags) in [
+                    (mods::CTRL, VK_LCONTROL, 0x1d, 0),
+                    (mods::SHIFT, VK_LSHIFT, 0x2a, 0),
+                    (mods::ALT, VK_LMENU, 0x38, 0),
+                    (mods::SUPER, VK_LWIN, 0x5b, KEYEVENTF_EXTENDEDKEY),
+                ] {
+                    if bits & bit != 0 {
+                        hold(vk, scan, flags, down);
+                    }
+                }
+                self.mods = if down { self.mods | bits } else { self.mods & !bits };
+                self.used = false;
+            }
             Action::Tap(k) => {
+                self.used = true;
                 let (vk, flags) = match k {
                     Key::Enter => (VK_RETURN, 0),
                     Key::Escape => (VK_ESCAPE, 0),
@@ -97,6 +165,13 @@ impl Output {
                     Key::Down => (VK_DOWN, KEYEVENTF_EXTENDEDKEY),
                     Key::Left => (VK_LEFT, KEYEVENTF_EXTENDEDKEY),
                     Key::Right => (VK_RIGHT, KEYEVENTF_EXTENDEDKEY),
+                    Key::Tab => (VK_TAB, 0),
+                    Key::Delete => (VK_DELETE, KEYEVENTF_EXTENDEDKEY),
+                    Key::Home => (VK_HOME, KEYEVENTF_EXTENDEDKEY),
+                    Key::End => (VK_END, KEYEVENTF_EXTENDEDKEY),
+                    Key::PageUp => (VK_PRIOR, KEYEVENTF_EXTENDEDKEY),
+                    Key::PageDown => (VK_NEXT, KEYEVENTF_EXTENDEDKEY),
+                    Key::F(n) => (VK_F1 + n as u16 - 1, 0),
                 };
                 let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
                 key(vk, scan, flags);
@@ -106,6 +181,10 @@ impl Output {
                 if open {
                     key(VK_TAB, 0x0f, 0);
                 }
+            }
+            Action::Char(c) if self.mods != 0 => {
+                self.used = true;
+                self.shortcut(c);
             }
             Action::Char(c) => {
                 for unit in c.encode_utf16(&mut [0; 2]) {
