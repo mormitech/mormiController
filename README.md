@@ -3,14 +3,15 @@
 Use your computer with a game controller: move the pointer, click, scroll and type from the
 sofa. Free and open source, for **Windows, macOS and Linux**.
 
-Status: **0.1, a proof of concept.** There is a Windows installer; on macOS and Linux build it
+Status: **0.2, a proof of concept.** There is a Windows installer; on macOS and Linux build it
 yourself for now. See [PLAN.md](PLAN.md) for where this is going.
 
 ## Download
 
 [Releases](https://github.com/mormitech/mormiController/releases): run
-`mormiController-windows-x64-setup.exe`. It installs for your user, without admin rights. It is
-not signed yet, so SmartScreen may ask: More info → Run anyway.
+`mormiController-windows-x64-setup.exe`. It is not signed yet, so SmartScreen may ask: More info →
+Run anyway. It asks for administrator rights once and then always runs with them, because Windows
+ignores input from ordinary programs while a window like Task Manager is in front.
 
 It then lives in the tray. Turn off Steam's own desktop controller layout, or both will move the
 pointer.
@@ -34,10 +35,8 @@ Names as on an Xbox controller.
 
 **The hook.** Hold LT and the pointer is nailed down, with the left stick pulling it away on a
 rubber band. Let go of the stick and it springs back; let go of LT and it stays where it is. Near
-a straight line or a diagonal it locks on (the band turns green), so things line up. A light pull
+a straight line or a diagonal it locks on, so things line up. A small dot marks the spot. A light pull
 on LT gives a long band, a full pull a short and precise one.
-
-![The hook, locked to a horizontal line](docs/hook.png)
 
 **The keyboard.** Tilt the stick towards a group and press the button of the letter: one movement
 per letter.
@@ -51,9 +50,9 @@ files, for full screen, and for game folders. If it is wrong, Back + Start overr
 The gyroscope works on controllers that have one (DualSense, DualShock 4, Switch Pro; Xbox
 controllers do not).
 
-## Known limits in 0.1
+## Known limits
 
-* On Windows, programs running as administrator ignore it.
+* On Windows, UAC prompts and the login screen cannot be controlled.
 * Nothing can be configured yet, and there are no word suggestions.
 * Linux: X11 only, and the overlay has not been seen working yet.
 * It is tested with a virtual controller only, not yet with a real one or with real games.

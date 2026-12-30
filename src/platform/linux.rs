@@ -148,6 +148,23 @@ impl Output {
 
 pub fn init_app() {}
 
+pub fn hand_over() -> bool {
+    false
+}
+
+pub fn register(_login: bool) -> Result<(), String> {
+    Err("only for Windows".into())
+}
+
+/// None: the usual way (`auto-launch`) does it.
+pub fn login_start() -> Option<bool> {
+    None
+}
+
+pub fn open_page(url: &std::ffi::CStr) {
+    unsafe { sdl3_sys::misc::SDL_OpenURL(url.as_ptr()) };
+}
+
 pub fn allowed(_ask: bool) -> bool {
     true
 }

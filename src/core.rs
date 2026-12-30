@@ -62,7 +62,7 @@ pub enum Action {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum View {
     Hidden,
-    Hook { anchor: (f32, f32), pos: (f32, f32), locked: bool },
+    Hook { anchor: (f32, f32) },
     Keyboard { group: Option<usize>, shift: bool, symbols: bool },
 }
 
@@ -96,7 +96,6 @@ const PRESS: f32 = 0.35;
 const RELEASE: f32 = 0.2;
 const HOOK_LONG: f32 = 300.0; // band length at a light pull, 100% scale
 const HOOK_SHORT: f32 = 90.0; // and at a full pull
-pub const HOOK_MAX: f32 = HOOK_LONG;
 const SPRING: f32 = 28.0; // how fast the band pulls, 1/s
 const LOCK_DEGREES: f32 = 6.0;
 const REPEAT_DELAY: f32 = 0.4;
@@ -113,20 +112,20 @@ fn curve(v: (f32, f32), power: f32) -> (f32, f32) {
 }
 
 /// Snaps a direction to the nearest 45 degrees when it is close to it.
-fn axis_lock(v: (f32, f32)) -> ((f32, f32), bool) {
+fn axis_lock(v: (f32, f32)) -> (f32, f32) {
     let len = v.0.hypot(v.1);
     if len == 0.0 {
-        return (v, false);
+        return v;
     }
     let angle = v.1.atan2(v.0).to_degrees();
     let axis = (angle / 45.0).round() * 45.0;
     if (angle - axis).abs() > LOCK_DEGREES {
-        return (v, false);
+        return v;
     }
     // whole numbers for the straight axes, so that a locked line is exactly straight
     let (sin, cos) = axis.to_radians().sin_cos();
     let clean = |x: f32| if x.abs() < 1e-3 { 0.0 } else { x };
-    ((clean(cos) * len, clean(sin) * len), true)
+    (clean(cos) * len, clean(sin) * len)
 }
 
 struct Hook {
@@ -134,9 +133,6 @@ struct Hook {
     pos: (f32, f32),
     /// Deepest trigger pull so far. Letting go must not change the band length on the way up.
     depth: f32,
-    /// False until the stick has been at rest, so a stick already tilted does not jump.
-    armed: bool,
-    locked: bool,
 }
 
 #[derive(Default)]
@@ -184,7 +180,7 @@ pub struct Core {
 impl Core {
     pub fn view(&self) -> View {
         if let Some(h) = &self.hook {
-            View::Hook { anchor: h.anchor, pos: h.pos, locked: h.locked }
+            View::Hook { anchor: h.anchor }
         } else if self.keyboard {
             View::Keyboard { group: self.group, shift: self.shift, symbols: self.symbols }
         } else {
@@ -302,7 +298,7 @@ impl Core {
         out: &mut Vec<Action>,
     ) {
         if self.lt_down && !lt_was {
-            self.hook = Some(Hook { anchor: pos, pos, depth: 0.0, armed: false, locked: false });
+            self.hook = Some(Hook { anchor: pos, pos, depth: 0.0 });
         } else if !self.lt_down {
             self.hook = None; // the pointer stays where it is
         }
@@ -314,12 +310,10 @@ impl Core {
         let target = if let Some(h) = &mut self.hook {
             h.depth = h.depth.max(pad.lt);
             let stick = curve(pad.ls, 1.0);
-            h.armed |= stick == (0.0, 0.0);
             h.anchor = (h.anchor.0 + tilt.0, h.anchor.1 + tilt.1);
             let pull = ((h.depth - PRESS) / (1.0 - PRESS)).clamp(0.0, 1.0);
             let range = (HOOK_LONG + (HOOK_SHORT - HOOK_LONG) * pull) * scale;
-            let (dir, locked) = if h.armed { axis_lock(stick) } else { ((0.0, 0.0), false) };
-            h.locked = locked;
+            let dir = axis_lock(stick);
             let goal = (h.anchor.0 + dir.0 * range, h.anchor.1 + dir.1 * range);
             let k = 1.0 - (-SPRING * dt).exp();
             let ease = |from: f32, to: f32| if (to - from).abs() < 0.5 { to } else { from + (to - from) * k };
@@ -417,12 +411,18 @@ mod tests {
     }
 
     #[test]
-    fn hook_ignores_a_stick_that_was_already_tilted() {
+    fn hook_springs_in_the_middle_of_a_fast_move_every_time() {
         let (mut c, mut at) = (Core::default(), (500.0, 500.0));
-        run(&mut c, Pad { ls: (1.0, 0.0), ..pad() }, 10, &mut at);
-        let before = at;
-        run(&mut c, Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() }, 50, &mut at);
-        assert_eq!(at, before);
+        // the stick never comes to rest in between
+        for _ in 0..3 {
+            run(&mut c, Pad { ls: (1.0, 0.0), ..pad() }, 10, &mut at);
+            let anchor = at;
+            run(&mut c, Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() }, 80, &mut at);
+            assert!((at.0 - anchor.0 - 90.0).abs() <= 1.0, "{anchor:?} -> {at:?}");
+            // a worn stick that rests a little off the centre still lets it spring back
+            run(&mut c, Pad { ls: (0.17, 0.0), lt: 1.0, ..pad() }, 80, &mut at);
+            assert!((at.0 - anchor.0).abs() <= 4.0, "{anchor:?} -> {at:?}");
+        }
     }
 
     #[test]

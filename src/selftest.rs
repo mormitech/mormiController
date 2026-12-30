@@ -113,7 +113,7 @@ pub fn run() -> Result<(), String> {
     let out = cursor();
     let ok = near(out, (anchor.0, anchor.1 + 90.0 * scale));
     t.check("hook stretches in a straight line", ok, format!("{anchor:?} -> {out:?}"));
-    t.run(1500); // time to look at it
+    t.run(700); // time to look at it
     t.left(0.0, 0.0);
     t.run(500);
     t.check("hook springs back", near(cursor(), anchor), format!("{:?}", cursor()));
@@ -125,6 +125,25 @@ pub fn run() -> Result<(), String> {
     t.run(100);
     let ok = cursor().0 < anchor.0 - 80.0 * scale && t.app.core.view() == View::Hidden;
     t.check("letting go of the trigger keeps the place", ok, format!("{:?}", cursor()));
+
+    // LT in the middle of a fast move, twice, without letting the stick rest in between
+    for turn in ["first", "second"] {
+        t.left(0.0, -1.0);
+        t.run(60);
+        t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1.0);
+        t.run(16);
+        let View::Hook { anchor } = t.app.core.view() else {
+            t.check("hook during a fast move", false, format!("{turn}: no hook"));
+            break;
+        };
+        t.run(400);
+        let ok = near(cursor(), (anchor.0, anchor.1 - 90.0 * scale));
+        t.check("hook during a fast move", ok, format!("{turn}: {anchor:?} -> {:?}", cursor()));
+        t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.0);
+        t.run(30);
+    }
+    t.left(0.0, 0.0);
+    t.run(100);
 
     // typing goes to a window of our own, and only if it really has the focus
     let window = unsafe {
