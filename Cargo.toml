@@ -1,0 +1,43 @@
+[package]
+name = "mormicontroller"
+version = "0.1.0"
+edition = "2024"
+description = "Control your computer with a game controller: pointer, spring hook, radial keyboard"
+license = "MIT"
+repository = "https://github.com/mormitech/mormiController"
+
+[features]
+# SDL3 is compiled in, so there is nothing else to ship. Without it the system SDL3 is linked.
+default = ["static-sdl"]
+static-sdl = ["sdl3-sys/build-from-source-static"]
+
+[dependencies]
+sdl3-sys = "0.7"
+tiny-skia = "0.12"
+ab_glyph = "0.2"
+epaint_default_fonts = "0.33"
+auto-launch = "0.6"
+memchr = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-graphics = { version = "0.25", features = ["highsierra"] }
+libc = "0.2"
+objc2 = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["xtest"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+lto = true
+strip = true
+
+# the file scan and the drawing are slow without it
+[profile.dev]
+opt-level = 1

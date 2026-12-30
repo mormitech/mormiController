@@ -1,0 +1,502 @@
+//! What the controller does, with no OS code: pad state in, actions out.
+
+/// Buttons as bits of `Pad::buttons`.
+pub mod btn {
+    pub const A: u32 = 1;
+    pub const B: u32 = 1 << 1;
+    pub const X: u32 = 1 << 2;
+    pub const Y: u32 = 1 << 3;
+    pub const BACK: u32 = 1 << 4;
+    pub const START: u32 = 1 << 5;
+    pub const LS: u32 = 1 << 6;
+    pub const LB: u32 = 1 << 7;
+    pub const RB: u32 = 1 << 8;
+    pub const UP: u32 = 1 << 9;
+    pub const DOWN: u32 = 1 << 10;
+    pub const LEFT: u32 = 1 << 11;
+    pub const RIGHT: u32 = 1 << 12;
+}
+
+/// One reading of the controller. Sticks are -1..1 (y down), triggers 0..1, gyro in rad/s.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Pad {
+    pub ls: (f32, f32),
+    pub rs: (f32, f32),
+    pub lt: f32,
+    pub rt: f32,
+    pub buttons: u32,
+    /// x: pitch (up is positive), y: yaw (left is positive)
+    pub gyro: (f32, f32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mouse {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Key {
+    Enter,
+    Escape,
+    Backspace,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    MoveTo(f32, f32),
+    Button(Mouse, bool),
+    /// Press and release. Keys are never held, so none can get stuck.
+    Tap(Key),
+    Char(char),
+    /// Wheel notches, fractions allowed; y up, x right.
+    Scroll(f32, f32),
+}
+
+/// What the overlay has to show.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum View {
+    Hidden,
+    Hook { anchor: (f32, f32), pos: (f32, f32), locked: bool },
+    Keyboard { group: Option<usize>, shift: bool, symbols: bool },
+}
+
+pub const GROUPS: usize = 8;
+/// Clockwise from the top; four characters each, in the order of `FACE`.
+const LETTERS: [&str; GROUPS] = ["abcd", "efgh", "ijkl", "mnop", "qrst", "uvwx", "yz,.", "?!'-"];
+const SYMBOLS: [&str; GROUPS] = ["áéíó", "öőúü", "ű123", "4567", "890@", "#/:;", "()\"_", "+=&%"];
+/// Clockwise from the left, so a group reads like the buttons lie on the pad.
+pub const FACE: [u32; 4] = [btn::X, btn::Y, btn::B, btn::A];
+
+pub fn letter(group: usize, face: usize, shift: bool, symbols: bool) -> char {
+    let set = if symbols { &SYMBOLS } else { &LETTERS };
+    let c = set[group].chars().nth(face).unwrap_or(' ');
+    if shift { c.to_uppercase().next().unwrap_or(c) } else { c }
+}
+
+/// The group a stick direction points at, or None near the centre.
+pub fn group_at(stick: (f32, f32)) -> Option<usize> {
+    if stick.0.hypot(stick.1) < 0.5 {
+        return None;
+    }
+    let turn = stick.0.atan2(-stick.1).to_degrees().rem_euclid(360.0);
+    Some(((turn + 22.5) / 45.0) as usize % GROUPS)
+}
+
+const DEADZONE: f32 = 0.15;
+const POINTER_SPEED: f32 = 1500.0; // px/s at full tilt and 100% display scale
+const SCROLL_SPEED: f32 = 18.0; // notches/s at full tilt
+const GYRO_SPEED: f32 = 700.0; // px per radian
+const PRESS: f32 = 0.35;
+const RELEASE: f32 = 0.2;
+const HOOK_LONG: f32 = 300.0; // band length at a light pull, 100% scale
+const HOOK_SHORT: f32 = 90.0; // and at a full pull
+pub const HOOK_MAX: f32 = HOOK_LONG;
+const SPRING: f32 = 28.0; // how fast the band pulls, 1/s
+const LOCK_DEGREES: f32 = 6.0;
+const REPEAT_DELAY: f32 = 0.4;
+const REPEAT_EVERY: f32 = 0.045;
+
+/// Removes the dead zone and eases the start: small tilts give fine control.
+fn curve(v: (f32, f32), power: f32) -> (f32, f32) {
+    let len = v.0.hypot(v.1);
+    if len <= DEADZONE {
+        return (0.0, 0.0);
+    }
+    let out = ((len.min(1.0) - DEADZONE) / (1.0 - DEADZONE)).powf(power);
+    (v.0 / len * out, v.1 / len * out)
+}
+
+/// Snaps a direction to the nearest 45 degrees when it is close to it.
+fn axis_lock(v: (f32, f32)) -> ((f32, f32), bool) {
+    let len = v.0.hypot(v.1);
+    if len == 0.0 {
+        return (v, false);
+    }
+    let angle = v.1.atan2(v.0).to_degrees();
+    let axis = (angle / 45.0).round() * 45.0;
+    if (angle - axis).abs() > LOCK_DEGREES {
+        return (v, false);
+    }
+    // whole numbers for the straight axes, so that a locked line is exactly straight
+    let (sin, cos) = axis.to_radians().sin_cos();
+    let clean = |x: f32| if x.abs() < 1e-3 { 0.0 } else { x };
+    ((clean(cos) * len, clean(sin) * len), true)
+}
+
+struct Hook {
+    anchor: (f32, f32),
+    pos: (f32, f32),
+    /// Deepest trigger pull so far. Letting go must not change the band length on the way up.
+    depth: f32,
+    /// False until the stick has been at rest, so a stick already tilted does not jump.
+    armed: bool,
+    locked: bool,
+}
+
+#[derive(Default)]
+struct Repeat {
+    held: f32,
+    next: f32,
+}
+
+impl Repeat {
+    fn step(&mut self, down: bool, dt: f32) -> bool {
+        if !down {
+            *self = Repeat::default();
+            return false;
+        }
+        let first = self.next == 0.0;
+        self.held += dt;
+        if first {
+            self.next = REPEAT_DELAY;
+            return true;
+        }
+        if self.held >= self.next {
+            self.next = self.held + REPEAT_EVERY;
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+pub struct Core {
+    prev: u32,
+    /// Exact pointer position, because the OS only keeps whole pixels.
+    pos: Option<(f32, f32)>,
+    hook: Option<Hook>,
+    keyboard: bool,
+    lt_down: bool,
+    rt_down: bool,
+    held: Vec<Mouse>,
+    repeat: [Repeat; 5],
+    group: Option<usize>,
+    shift: bool,
+    symbols: bool,
+}
+
+impl Core {
+    pub fn view(&self) -> View {
+        if let Some(h) = &self.hook {
+            View::Hook { anchor: h.anchor, pos: h.pos, locked: h.locked }
+        } else if self.keyboard {
+            View::Keyboard { group: self.group, shift: self.shift, symbols: self.symbols }
+        } else {
+            View::Hidden
+        }
+    }
+
+    /// Lets go of everything, for pausing or a lost controller. Buttons that are down now do
+    /// nothing until they are pressed again.
+    pub fn release(&mut self, pad: &Pad) -> Vec<Action> {
+        let out = self.held.drain(..).map(|m| Action::Button(m, false)).collect();
+        *self = Core {
+            prev: pad.buttons,
+            lt_down: pad.lt > RELEASE,
+            rt_down: pad.rt > RELEASE,
+            ..Core::default()
+        };
+        out
+    }
+
+    fn mouse(&mut self, out: &mut Vec<Action>, m: Mouse, down: bool) {
+        if down {
+            self.held.push(m);
+        } else if let Some(i) = self.held.iter().position(|h| *h == m) {
+            self.held.remove(i);
+        } else {
+            return; // it was pressed before a pause: nothing to let go
+        }
+        out.push(Action::Button(m, down));
+    }
+
+    /// One tick. `cursor` is where the OS says the pointer is, `scale` the display scale.
+    pub fn step(&mut self, pad: &Pad, dt: f32, cursor: (f32, f32), scale: f32) -> Vec<Action> {
+        let mut out = Vec::new();
+        let pressed = pad.buttons & !self.prev;
+        let released = self.prev & !pad.buttons;
+        self.prev = pad.buttons;
+        let edge = |was: bool, v: f32| if was { v > RELEASE } else { v > PRESS };
+        let (lt_was, rt_was) = (self.lt_down, self.rt_down);
+        self.lt_down = edge(lt_was, pad.lt);
+        self.rt_down = edge(rt_was, pad.rt);
+
+        // someone else (a real mouse) moved the pointer: continue from there
+        let pos = match self.pos {
+            Some(p) if (p.0 - cursor.0).abs() < 2.0 && (p.1 - cursor.1).abs() < 2.0 => p,
+            _ => cursor,
+        };
+        self.pos = Some(pos);
+
+        if pressed & btn::LS != 0 {
+            self.keyboard = !self.keyboard;
+            self.hook = None;
+        }
+        let arrows = [
+            (btn::UP, Key::Up),
+            (btn::DOWN, Key::Down),
+            (btn::LEFT, Key::Left),
+            (btn::RIGHT, Key::Right),
+        ];
+        for (i, (bit, key)) in arrows.into_iter().enumerate() {
+            if self.repeat[i].step(pad.buttons & bit != 0, dt) {
+                out.push(Action::Tap(key));
+            }
+        }
+        // a mouse button can be let go in either mode
+        for (bit, m) in [(btn::X, Mouse::Right), (btn::Y, Mouse::Middle)] {
+            if released & bit != 0 {
+                self.mouse(&mut out, m, false);
+            }
+        }
+        if rt_was && !self.rt_down {
+            self.mouse(&mut out, Mouse::Left, false);
+        }
+
+        if self.keyboard {
+            self.keyboard_step(pad, pressed, rt_was, dt, &mut out);
+        } else {
+            self.pointer_step(pad, pressed, (lt_was, rt_was), dt, pos, scale, &mut out);
+        }
+        out
+    }
+
+    fn keyboard_step(&mut self, pad: &Pad, pressed: u32, rt_was: bool, dt: f32, out: &mut Vec<Action>) {
+        self.group = group_at(pad.ls);
+        self.shift = self.lt_down;
+        self.symbols = pad.buttons & btn::RB != 0;
+        if self.repeat[4].step(pad.buttons & btn::LB != 0, dt) {
+            out.push(Action::Tap(Key::Backspace));
+        }
+        if self.rt_down && !rt_was {
+            out.push(Action::Char(' '));
+        }
+        for (i, bit) in FACE.into_iter().enumerate() {
+            if pressed & bit == 0 {
+                continue;
+            }
+            match (self.group, bit) {
+                (Some(g), _) => out.push(Action::Char(letter(g, i, self.shift, self.symbols))),
+                (None, btn::A) => out.push(Action::Tap(Key::Enter)),
+                (None, btn::B) => self.keyboard = false,
+                _ => {}
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pointer_step(
+        &mut self,
+        pad: &Pad,
+        pressed: u32,
+        (lt_was, rt_was): (bool, bool),
+        dt: f32,
+        pos: (f32, f32),
+        scale: f32,
+        out: &mut Vec<Action>,
+    ) {
+        if self.lt_down && !lt_was {
+            self.hook = Some(Hook { anchor: pos, pos, depth: 0.0, armed: false, locked: false });
+        } else if !self.lt_down {
+            self.hook = None; // the pointer stays where it is
+        }
+
+        // move first, so that a click in the same tick lands on the new place
+        let gyro_on = pad.buttons & btn::LB != 0;
+        let g = if gyro_on { GYRO_SPEED * scale * dt } else { 0.0 };
+        let tilt = (-pad.gyro.1 * g, -pad.gyro.0 * g);
+        let target = if let Some(h) = &mut self.hook {
+            h.depth = h.depth.max(pad.lt);
+            let stick = curve(pad.ls, 1.0);
+            h.armed |= stick == (0.0, 0.0);
+            h.anchor = (h.anchor.0 + tilt.0, h.anchor.1 + tilt.1);
+            let pull = ((h.depth - PRESS) / (1.0 - PRESS)).clamp(0.0, 1.0);
+            let range = (HOOK_LONG + (HOOK_SHORT - HOOK_LONG) * pull) * scale;
+            let (dir, locked) = if h.armed { axis_lock(stick) } else { ((0.0, 0.0), false) };
+            h.locked = locked;
+            let goal = (h.anchor.0 + dir.0 * range, h.anchor.1 + dir.1 * range);
+            let k = 1.0 - (-SPRING * dt).exp();
+            let ease = |from: f32, to: f32| if (to - from).abs() < 0.5 { to } else { from + (to - from) * k };
+            h.pos = (ease(h.pos.0, goal.0), ease(h.pos.1, goal.1));
+            h.pos
+        } else {
+            let v = curve(pad.ls, 2.0);
+            let s = POINTER_SPEED * scale * dt;
+            (pos.0 + v.0 * s + tilt.0, pos.1 + v.1 * s + tilt.1)
+        };
+        if target != pos {
+            self.pos = Some(target);
+            out.push(Action::MoveTo(target.0, target.1));
+        }
+
+        let wheel = curve(pad.rs, 2.0);
+        if wheel != (0.0, 0.0) {
+            out.push(Action::Scroll(wheel.0 * SCROLL_SPEED * dt, -wheel.1 * SCROLL_SPEED * dt));
+        }
+        if self.rt_down && !rt_was {
+            self.mouse(out, Mouse::Left, true);
+        }
+        if pressed & btn::X != 0 {
+            self.mouse(out, Mouse::Right, true);
+        }
+        if pressed & btn::Y != 0 {
+            self.mouse(out, Mouse::Middle, true);
+        }
+        if pressed & btn::A != 0 {
+            out.push(Action::Tap(Key::Enter));
+        }
+        if pressed & btn::B != 0 {
+            out.push(Action::Tap(Key::Escape));
+        }
+    }
+
+    /// The pointer was stopped by a screen edge.
+    pub fn clamped(&mut self, pos: (f32, f32)) {
+        self.pos = Some(pos);
+        if let Some(h) = &mut self.hook {
+            h.pos = pos;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DT: f32 = 0.008;
+
+    /// Runs the core for a while with the OS pointer following it.
+    fn run(core: &mut Core, pad: Pad, ticks: usize, at: &mut (f32, f32)) -> Vec<Action> {
+        let mut all = Vec::new();
+        for _ in 0..ticks {
+            for a in core.step(&pad, DT, *at, 1.0) {
+                if let Action::MoveTo(x, y) = a {
+                    *at = (x.floor(), y.floor());
+                }
+                all.push(a);
+            }
+        }
+        all
+    }
+
+    fn pad() -> Pad {
+        Pad::default()
+    }
+
+    #[test]
+    fn stick_moves_and_small_tilts_add_up() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        run(&mut c, Pad { ls: (0.1, 0.0), ..pad() }, 50, &mut at);
+        assert_eq!(at, (500.0, 500.0), "dead zone");
+        run(&mut c, Pad { ls: (0.25, 0.0), ..pad() }, 125, &mut at);
+        assert!(at.0 > 510.0 && at.0 < 540.0 && at.1 == 500.0, "{at:?}");
+    }
+
+    #[test]
+    fn hook_springs_back_or_stays() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        run(&mut c, Pad { lt: 1.0, ..pad() }, 5, &mut at);
+        run(&mut c, Pad { lt: 1.0, ls: (1.0, 0.05), ..pad() }, 80, &mut at);
+        assert_eq!(at, (590.0, 500.0), "full pull, locked to the axis");
+        run(&mut c, Pad { lt: 1.0, ..pad() }, 80, &mut at);
+        assert_eq!(at, (500.0, 500.0), "stick released: back to the anchor");
+        run(&mut c, Pad { lt: 1.0, ls: (0.0, -1.0), ..pad() }, 80, &mut at);
+        // the trigger comes up slowly; the band must not get longer on the way
+        for lt in [0.8, 0.6, 0.4, 0.25] {
+            run(&mut c, Pad { lt, ls: (0.0, -1.0), ..pad() }, 10, &mut at);
+        }
+        run(&mut c, pad(), 20, &mut at);
+        assert_eq!(at, (500.0, 410.0), "trigger released: stays");
+        assert_eq!(c.view(), View::Hidden);
+    }
+
+    #[test]
+    fn hook_ignores_a_stick_that_was_already_tilted() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        run(&mut c, Pad { ls: (1.0, 0.0), ..pad() }, 10, &mut at);
+        let before = at;
+        run(&mut c, Pad { ls: (1.0, 0.0), lt: 1.0, ..pad() }, 50, &mut at);
+        assert_eq!(at, before);
+    }
+
+    #[test]
+    fn aligned_drag_starts_at_the_anchor() {
+        let (mut c, mut at) = (Core::default(), (100.0, 100.0));
+        run(&mut c, Pad { lt: 1.0, ..pad() }, 3, &mut at);
+        let down = run(&mut c, Pad { lt: 1.0, rt: 1.0, ..pad() }, 3, &mut at);
+        assert_eq!(down, [Action::Button(Mouse::Left, true)]);
+        run(&mut c, Pad { lt: 1.0, rt: 1.0, ls: (0.0, 1.0), ..pad() }, 80, &mut at);
+        let up = run(&mut c, Pad { lt: 1.0, ls: (0.0, 1.0), ..pad() }, 3, &mut at);
+        assert_eq!(up, [Action::Button(Mouse::Left, false)]);
+        assert_eq!(at, (100.0, 190.0));
+    }
+
+    #[test]
+    fn groups_go_clockwise_from_the_top() {
+        let d = std::f32::consts::FRAC_1_SQRT_2;
+        let dirs = [(0., -1.), (d, -d), (1., 0.), (d, d), (0., 1.), (-d, d), (-1., 0.), (-d, -d)];
+        for (i, v) in dirs.into_iter().enumerate() {
+            assert_eq!(group_at(v), Some(i));
+        }
+        assert_eq!(group_at((0.2, 0.2)), None);
+    }
+
+    #[test]
+    fn typing() {
+        let (mut c, mut at) = (Core::default(), (0.0, 0.0));
+        let mut text = String::new();
+        let mut tap = |p: Pad| {
+            for a in run(&mut c, p, 2, &mut at) {
+                if let Action::Char(ch) = a {
+                    text.push(ch);
+                }
+            }
+            run(&mut c, pad(), 2, &mut at);
+        };
+        tap(Pad { buttons: btn::LS, ..pad() });
+        tap(Pad { ls: (1.0, 0.0), lt: 1.0, buttons: btn::X, ..pad() });
+        tap(Pad { ls: (0.0, -1.0), buttons: btn::A, ..pad() });
+        tap(Pad { rt: 1.0, ..pad() });
+        tap(Pad { ls: (0.7, -0.7), buttons: btn::RB | btn::Y, ..pad() });
+        assert_eq!(text, "Id ő");
+    }
+
+    #[test]
+    fn every_character_is_there_once() {
+        let mut seen = std::collections::HashSet::new();
+        for symbols in [false, true] {
+            for g in 0..GROUPS {
+                for f in 0..4 {
+                    assert!(seen.insert(letter(g, f, false, symbols)));
+                }
+            }
+        }
+        assert_eq!(seen.len(), 64);
+        assert!(('a'..='z').chain('0'..='9').chain("áéíóöőúüű".chars()).all(|c| seen.contains(&c)));
+    }
+
+    #[test]
+    fn pause_lets_go_and_does_not_press_again() {
+        let (mut c, mut at) = (Core::default(), (0.0, 0.0));
+        let held = Pad { rt: 1.0, buttons: btn::X, ..pad() };
+        run(&mut c, held, 2, &mut at);
+        let up = c.release(&held);
+        assert_eq!(up.len(), 2);
+        assert!(run(&mut c, held, 5, &mut at).is_empty());
+        assert!(run(&mut c, pad(), 5, &mut at).is_empty(), "no stray release");
+    }
+
+    #[test]
+    fn arrows_repeat() {
+        let (mut c, mut at) = (Core::default(), (0.0, 0.0));
+        let p = Pad { buttons: btn::DOWN, ..pad() };
+        assert_eq!(run(&mut c, p, 45, &mut at).len(), 1);
+        assert!(run(&mut c, p, 60, &mut at).len() > 5);
+    }
+}

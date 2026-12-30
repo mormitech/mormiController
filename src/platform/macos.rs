@@ -1,0 +1,218 @@
+use crate::core::{Action, Key, Mouse};
+use crate::detect::Front;
+use core_foundation::base::{CFType, TCFType};
+use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use core_foundation::number::CFNumber;
+use core_foundation::string::CFString;
+use core_graphics::display::CGDisplay;
+use core_graphics::event::*;
+use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+use core_graphics::geometry::{CGPoint, CGRect};
+use core_graphics::window::{
+    copy_window_info, kCGNullWindowID, kCGWindowBounds, kCGWindowLayer,
+    kCGWindowListExcludeDesktopElements, kCGWindowListOptionOnScreenOnly, kCGWindowOwnerPID,
+};
+use objc2::{class, msg_send};
+use objc2::runtime::AnyObject;
+use sdl3_sys::properties::SDL_GetPointerProperty;
+use sdl3_sys::video::*;
+use std::time::{Duration, Instant};
+
+pub struct Output {
+    source: CGEventSource,
+    at: CGPoint,
+    held: Option<Mouse>,
+    last_click: Option<(Instant, CGPoint, Mouse, i64)>,
+    wheel: (f32, f32),
+}
+
+impl Output {
+    pub fn new() -> Result<Self, String> {
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+            .map_err(|_| "no event source".to_string())?;
+        let at = CGEvent::new(source.clone()).map(|e| e.location()).unwrap_or(CGPoint::new(0., 0.));
+        Ok(Self { source, at, held: None, last_click: None, wheel: (0., 0.) })
+    }
+
+    fn here(&self) -> CGPoint {
+        CGEvent::new(self.source.clone()).map(|e| e.location()).unwrap_or(self.at)
+    }
+
+    fn mouse(&self, kind: CGEventType, m: Mouse, at: CGPoint, clicks: i64) {
+        let button = match m {
+            Mouse::Left => CGMouseButton::Left,
+            Mouse::Right => CGMouseButton::Right,
+            Mouse::Middle => CGMouseButton::Center,
+        };
+        if let Ok(e) = CGEvent::new_mouse_event(self.source.clone(), kind, at, button) {
+            if clicks > 0 {
+                e.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, clicks);
+            }
+            e.post(CGEventTapLocation::HID);
+        }
+    }
+
+    pub fn send(&mut self, action: &Action) {
+        match *action {
+            Action::MoveTo(x, y) => {
+                self.at = CGPoint::new(x.floor() as f64, y.floor() as f64);
+                let (kind, m) = match self.held {
+                    None => (CGEventType::MouseMoved, Mouse::Left),
+                    Some(Mouse::Left) => (CGEventType::LeftMouseDragged, Mouse::Left),
+                    Some(Mouse::Right) => (CGEventType::RightMouseDragged, Mouse::Right),
+                    Some(Mouse::Middle) => (CGEventType::OtherMouseDragged, Mouse::Middle),
+                };
+                self.mouse(kind, m, self.at, 0);
+            }
+            Action::Button(m, down) => {
+                self.at = self.here();
+                // macOS leaves counting double clicks to whoever sends them
+                let clicks = match self.last_click {
+                    Some((.., was, n)) if !down && was == m => n,
+                    Some((t, p, was, n))
+                        if was == m
+                            && t.elapsed() < Duration::from_millis(500)
+                            && (p.x - self.at.x).hypot(p.y - self.at.y) < 5.0 =>
+                    {
+                        n + 1
+                    }
+                    _ => 1,
+                };
+                if down {
+                    self.last_click = Some((Instant::now(), self.at, m, clicks));
+                }
+                self.held = down.then_some(m);
+                let kind = match (m, down) {
+                    (Mouse::Left, true) => CGEventType::LeftMouseDown,
+                    (Mouse::Left, false) => CGEventType::LeftMouseUp,
+                    (Mouse::Right, true) => CGEventType::RightMouseDown,
+                    (Mouse::Right, false) => CGEventType::RightMouseUp,
+                    (Mouse::Middle, true) => CGEventType::OtherMouseDown,
+                    (Mouse::Middle, false) => CGEventType::OtherMouseUp,
+                };
+                self.mouse(kind, m, self.at, clicks);
+            }
+            Action::Tap(k) => {
+                let code = match k {
+                    Key::Enter => 36,
+                    Key::Escape => 53,
+                    Key::Backspace => 51,
+                    Key::Up => 126,
+                    Key::Down => 125,
+                    Key::Left => 123,
+                    Key::Right => 124,
+                };
+                for down in [true, false] {
+                    if let Ok(e) = CGEvent::new_keyboard_event(self.source.clone(), code, down) {
+                        e.post(CGEventTapLocation::HID);
+                    }
+                }
+            }
+            Action::Char(c) => {
+                for down in [true, false] {
+                    if let Ok(e) = CGEvent::new_keyboard_event(self.source.clone(), 0, down) {
+                        e.set_flags(CGEventFlags::CGEventFlagNull);
+                        e.set_string(&c.to_string());
+                        e.post(CGEventTapLocation::HID);
+                    }
+                }
+            }
+            Action::Scroll(x, y) => {
+                const NOTCH: f32 = 40.0; // pixels
+                self.wheel.0 -= x * NOTCH; // left is positive here
+                self.wheel.1 += y * NOTCH;
+                let (wx, wy) = (self.wheel.0.trunc(), self.wheel.1.trunc());
+                self.wheel = (self.wheel.0 - wx, self.wheel.1 - wy);
+                if wx != 0.0 || wy != 0.0 {
+                    if let Ok(e) = CGEvent::new_scroll_event(
+                        self.source.clone(),
+                        ScrollEventUnit::PIXEL,
+                        2,
+                        wy as i32,
+                        wx as i32,
+                        0,
+                    ) {
+                        e.post(CGEventTapLocation::HID);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightPostEventAccess() -> bool;
+    fn CGRequestPostEventAccess() -> bool;
+}
+
+pub fn allowed(ask: bool) -> bool {
+    unsafe { CGPreflightPostEventAccess() || (ask && CGRequestPostEventAccess()) }
+}
+
+pub fn attach_console() {}
+
+/// A menu bar program: no Dock icon, but its windows may still become active.
+pub fn init_app() {
+    const ACCESSORY: isize = 1;
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let _: bool = msg_send![app, setActivationPolicy: ACCESSORY];
+    }
+}
+
+/// The owner of the topmost ordinary window. Needs no permission.
+pub fn front() -> Option<Front> {
+    let options = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+    let list = copy_window_info(options, kCGNullWindowID)?;
+    for item in list.iter() {
+        let window: CFDictionary<CFString, CFType> =
+            unsafe { CFDictionary::wrap_under_get_rule(*item as CFDictionaryRef) };
+        let number = |key| {
+            let key = unsafe { CFString::wrap_under_get_rule(key) };
+            window.find(&key).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_i64())
+        };
+        if number(unsafe { kCGWindowLayer }) != Some(0) {
+            continue;
+        }
+        let pid = number(unsafe { kCGWindowOwnerPID })? as u32;
+        let key = unsafe { CFString::wrap_under_get_rule(kCGWindowBounds) };
+        let bounds = window.find(&key).and_then(|v| v.downcast::<CFDictionary>());
+        let bounds = bounds.and_then(|b| CGRect::from_dict_representation(&b));
+        let fullscreen = bounds.is_some_and(|b| {
+            CGDisplay::active_displays().unwrap_or_default().into_iter().any(|id| {
+                let d = CGDisplay::new(id).bounds();
+                b.origin.x <= d.origin.x
+                    && b.size.width >= d.size.width
+                    && b.origin.y <= d.origin.y
+                    && b.size.height >= d.size.height
+            })
+        });
+        let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let n = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        let path =
+            (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned().into());
+        return Some(Front { pid, path, fullscreen, pad_open: None });
+    }
+    None
+}
+
+pub fn init_window(window: *mut SDL_Window) {
+    unsafe {
+        let ns: *mut AnyObject = SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window),
+            SDL_PROP_WINDOW_COCOA_WINDOW_POINTER,
+            std::ptr::null_mut(),
+        )
+        .cast();
+        if let Some(ns) = ns.as_ref() {
+            // on every space, also over full-screen apps
+            const ALL_SPACES: usize = 1 << 0;
+            const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+            let _: () = msg_send![ns, setIgnoresMouseEvents: true];
+            let _: () = msg_send![ns, setCollectionBehavior: ALL_SPACES | FULL_SCREEN_AUXILIARY];
+            let _: () = msg_send![ns, setHasShadow: false];
+        }
+    }
+}
+

@@ -1,0 +1,364 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod core;
+mod detect;
+mod input;
+mod overlay;
+mod platform;
+mod selftest;
+mod tray;
+
+use crate::core::{Action, Core, Pad, View, btn};
+use detect::{Front, Inspector, Traits, Verdict};
+use sdl3_sys::everything::*;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub fn sdl_error(what: &str) -> String {
+    let text = unsafe { std::ffi::CStr::from_ptr(SDL_GetError()) };
+    format!("{what}: {}", text.to_string_lossy())
+}
+
+type Seen = Arc<Mutex<Option<(Front, Traits, Verdict)>>>;
+
+/// Looks at the program in front twice a second, on its own thread: reading a big program
+/// from disk the first time must not hold up the pointer.
+fn watch_front() -> Seen {
+    let seen = Seen::default();
+    let to = seen.clone();
+    std::thread::spawn(move || {
+        let mut inspector = Inspector::default();
+        loop {
+            let now = platform::front().map(|front| {
+                let traits = inspector.traits(&front);
+                let own = front.pid == std::process::id();
+                let verdict = if own { Verdict::Active } else { detect::decide(&front, &traits) };
+                (front, traits, verdict)
+            });
+            if let Ok(mut to) = to.lock() {
+                *to = now;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+    seen
+}
+
+pub struct App {
+    core: Core,
+    pad: input::Controller,
+    out: platform::Output,
+    overlay: overlay::Overlay,
+    seen: Option<Seen>,
+    /// Paused by hand.
+    paused: bool,
+    /// Back + Start during an automatic pause: stay active while this program is in front.
+    override_pid: Option<u32>,
+    active: bool,
+    combo: bool,
+    last: Instant,
+    quit: bool,
+    /// Text that arrived in our own window (self-test only).
+    typed: String,
+}
+
+impl App {
+    /// `watch`: pause by itself when a game is in front.
+    fn new(watch: bool) -> Result<Self, String> {
+        unsafe {
+            for (name, value) in [
+                (c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1"),
+                (c"SDL_MAC_BACKGROUND_APP", c"1"),
+                (c"SDL_WINDOW_ACTIVATE_WHEN_SHOWN", c"0"),
+                (c"SDL_WINDOW_ACTIVATE_WHEN_RAISED", c"1"),
+                (c"SDL_QUIT_ON_LAST_WINDOW_CLOSE", c"0"),
+                (c"SDL_VIDEO_ALLOW_SCREENSAVER", c"1"),
+            ] {
+                SDL_SetHint(name.as_ptr(), value.as_ptr());
+            }
+            #[cfg(target_os = "linux")]
+            SDL_SetHint(c"SDL_VIDEO_DRIVER".as_ptr(), c"x11".as_ptr());
+            if !SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) {
+                return Err(sdl_error("SDL"));
+            }
+        }
+        platform::init_app();
+        Ok(Self {
+            core: Core::default(),
+            pad: input::Controller::none(),
+            out: platform::Output::new()?,
+            overlay: overlay::Overlay::new()?,
+            seen: watch.then(watch_front),
+            paused: false,
+            override_pid: None,
+            active: true,
+            combo: false,
+            last: Instant::now(),
+            quit: false,
+            typed: String::new(),
+        })
+    }
+
+    fn event(&mut self, e: &SDL_Event) {
+        unsafe {
+            let kind = SDL_EventType(e.r#type);
+            if kind == SDL_EVENT_QUIT {
+                self.quit = true;
+            } else if kind == SDL_EVENT_GAMEPAD_ADDED {
+                self.pad.open(e.gdevice.which);
+            } else if kind == SDL_EVENT_GAMEPAD_REMOVED {
+                if self.pad.removed(e.gdevice.which) {
+                    self.let_go(&Pad::default());
+                }
+            } else if kind == SDL_EVENT_TEXT_INPUT {
+                let text = std::ffi::CStr::from_ptr(e.text.text);
+                self.typed.push_str(&text.to_string_lossy());
+            }
+        }
+    }
+
+    fn let_go(&mut self, pad: &Pad) {
+        for action in self.core.release(pad) {
+            self.out.send(&action);
+        }
+    }
+
+    /// Why nothing happens now, if so.
+    fn pause_reason(&self) -> Option<String> {
+        if self.paused {
+            return Some("paused".into());
+        }
+        let seen = self.seen.as_ref()?.lock().ok()?;
+        match seen.as_ref()? {
+            (front, _, Verdict::Pause(why)) if self.override_pid != Some(front.pid) => {
+                let name = front.path.as_ref().and_then(|p| p.file_stem());
+                let name = name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                Some(format!("paused for {name}: {why}"))
+            }
+            _ => None,
+        }
+    }
+
+    fn toggle(&mut self) {
+        if self.pause_reason().is_none() {
+            self.paused = true;
+        } else {
+            self.paused = false;
+            let seen = self.seen.as_ref().and_then(|s| s.lock().ok()?.clone());
+            self.override_pid = seen.map(|(front, ..)| front.pid);
+        }
+    }
+
+    /// Waits for something to happen, then handles it.
+    fn tick(&mut self) {
+        let pad = self.pad.read();
+        let moving = pad.ls.0.hypot(pad.ls.1) > 0.1 || pad.rs.0.hypot(pad.rs.1) > 0.1;
+        let busy = moving || pad.buttons != 0 || pad.lt > 0.1 || pad.rt > 0.1;
+        // SDL looks for controller news while it waits, so a resting pad costs little
+        let wait = if busy && self.active { 7 } else if self.pad.connected() { 40 } else { 250 };
+        unsafe {
+            let mut e: SDL_Event = std::mem::zeroed();
+            // moving a stick makes events all the time: wait for the clock, not for them
+            if wait == 7 {
+                SDL_Delay(wait as u32);
+            } else if SDL_WaitEventTimeout(&mut e, wait) {
+                self.event(&e);
+            }
+            while SDL_PollEvent(&mut e) {
+                self.event(&e);
+            }
+        }
+        // after a rest, the first step must not cover the whole rest
+        let dt = self.last.elapsed().as_secs_f32().min(0.02);
+        self.last = Instant::now();
+
+        let pad = self.pad.read();
+        let combo = pad.buttons & (btn::BACK | btn::START) == btn::BACK | btn::START;
+        if combo && !self.combo {
+            self.toggle();
+        }
+        self.combo = combo;
+
+        let active = self.pause_reason().is_none();
+        if active != self.active {
+            self.active = active;
+            self.let_go(&pad);
+        }
+        let mut cursor = (0.0, 0.0);
+        unsafe { SDL_GetGlobalMouseState(&mut cursor.0, &mut cursor.1) };
+        let (screen, scale) = display_at(cursor);
+        if self.active && self.pad.connected() {
+            for action in self.core.step(&pad, dt, cursor, scale) {
+                let action = match action {
+                    Action::MoveTo(x, y) => {
+                        let inside = keep_on_screen((x, y));
+                        if inside != (x, y) {
+                            self.core.clamped(inside);
+                        }
+                        Action::MoveTo(inside.0, inside.1)
+                    }
+                    other => other,
+                };
+                self.out.send(&action);
+            }
+        }
+        let view = if self.active { self.core.view() } else { View::Hidden };
+        self.overlay.update(view, screen, scale);
+    }
+}
+
+fn displays() -> Vec<(SDL_DisplayID, SDL_Rect)> {
+    unsafe {
+        let mut count = 0;
+        let ids = SDL_GetDisplays(&mut count);
+        let mut all = Vec::new();
+        for i in 0..count as usize {
+            let mut r = SDL_Rect::default();
+            if SDL_GetDisplayBounds(*ids.add(i), &mut r) {
+                all.push((*ids.add(i), r));
+            }
+        }
+        SDL_free(ids.cast());
+        all
+    }
+}
+
+fn clamp_to(r: &SDL_Rect, p: (f32, f32)) -> (f32, f32) {
+    let limit = |v: f32, start: i32, len: i32| v.clamp(start as f32, (start + len - 1) as f32 + 0.99);
+    (limit(p.0, r.x, r.w), limit(p.1, r.y, r.h))
+}
+
+/// The nearest place that is on a display.
+fn keep_on_screen(p: (f32, f32)) -> (f32, f32) {
+    let far = |q: &(f32, f32)| (q.0 - p.0).hypot(q.1 - p.1);
+    let places = displays().into_iter().map(|(_, r)| clamp_to(&r, p));
+    places.min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(p)
+}
+
+fn display_at(p: (f32, f32)) -> (SDL_Rect, f32) {
+    let all = displays();
+    let found = all.iter().find(|(_, r)| clamp_to(r, p) == p).or(all.first());
+    match found {
+        Some((id, r)) => (*r, unsafe { SDL_GetDisplayContentScale(*id) }.max(1.0)),
+        None => (SDL_Rect { x: 0, y: 0, w: 1920, h: 1080 }, 1.0),
+    }
+}
+
+/// Only one may run: two would both move the pointer.
+fn only_one() -> Option<std::fs::File> {
+    let path = std::env::temp_dir().join("mormicontroller.lock");
+    let file = std::fs::File::options().create(true).append(true).open(path).ok()?;
+    file.try_lock().is_ok().then_some(file)
+}
+
+fn run() -> Result<(), String> {
+    let Some(_lock) = only_one() else { return Err("mormiController is already running".into()) };
+    let mut app = App::new(true)?;
+    let allowed = platform::allowed(true);
+    let mut tray = tray::Tray::new();
+    while !app.quit {
+        app.tick();
+        match tray.clicked() {
+            Some(tray::Click::Pause) => app.toggle(),
+            Some(tray::Click::Quit) => app.quit = true,
+            None => {}
+        }
+        let reason = app.pause_reason();
+        let status = match &reason {
+            Some(why) => why.clone(),
+            None if !allowed && !platform::allowed(false) => "needs the Accessibility permission".into(),
+            None => app.pad.describe(),
+        };
+        tray.show(&status, reason.is_some());
+    }
+    app.let_go(&Pad::default());
+    Ok(())
+}
+
+/// Prints what the detection sees, without controlling anything.
+fn probe(once: bool) -> Result<(), String> {
+    let mut inspector = Inspector::default();
+    let mut last = None;
+    loop {
+        let front = platform::front();
+        if last.as_ref() != Some(&front) {
+            match &front {
+                None => println!("nothing in front"),
+                Some(f) => {
+                    let start = Instant::now();
+                    let traits = inspector.traits(f);
+                    println!("{f:?}\n  {traits:?}\n  => {:?} ({:?})", detect::decide(f, &traits), start.elapsed());
+                }
+            }
+            last = Some(front);
+        }
+        if once {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Looks at program files given on the command line.
+fn inspect(paths: &[String]) {
+    for p in paths {
+        let start = Instant::now();
+        let traits = detect::inspect(std::path::Path::new(p));
+        println!("{p}\n  {traits:?} ({:?})", start.elapsed());
+    }
+}
+
+/// Writes the overlay pictures and the icon to a folder.
+fn render(dir: &str) -> Result<(), String> {
+    let save = |map: tiny_skia::Pixmap, name: &str| {
+        map.save_png(format!("{dir}/{name}")).map_err(|e| e.to_string())
+    };
+    save(overlay::keyboard(None, false, false, 1.0), "keyboard.png")?;
+    save(overlay::keyboard(Some(1), true, false, 1.0), "keyboard-shift.png")?;
+    save(overlay::keyboard(Some(0), false, true, 1.0), "keyboard-symbols.png")?;
+    save(overlay::hook(150.0, 0.0, (150, 0), true, 1.0), "hook.png")?;
+    save(overlay::hook(120.0, 60.0, (120, 60), false, 1.0), "hook-free.png")?;
+    // an .ico file is a short header in front of a PNG
+    let png = overlay::icon(256).encode_png().map_err(|e| e.to_string())?;
+    let mut ico = vec![0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0];
+    ico.extend((png.len() as u32).to_le_bytes());
+    ico.extend(22u32.to_le_bytes());
+    ico.extend(png);
+    std::fs::write(format!("{dir}/mormicontroller.ico"), ico).map_err(|e| e.to_string())
+}
+
+const HELP: &str = "mormiController: use the computer with a game controller
+
+  mormicontroller             run, with an icon in the tray
+  mormicontroller probe       show how the program in front is judged (--once: a single time)
+  mormicontroller inspect F…  the same for program files
+  mormicontroller selftest    drive the real pointer with a virtual controller
+  mormicontroller render DIR  write the overlay pictures
+  mormicontroller --version";
+
+fn main() {
+    platform::attach_console();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        None => run(),
+        Some("probe") => probe(args.iter().any(|a| a == "--once")),
+        Some("inspect") => {
+            inspect(&args[1..]);
+            Ok(())
+        }
+        Some("selftest") => selftest::run(),
+        Some("render") => render(args.get(1).map_or(".", String::as_str)),
+        Some("--version") => {
+            println!("mormiController {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Some(_) => {
+            println!("{HELP}");
+            Ok(())
+        }
+    };
+    if let Err(e) = result {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}

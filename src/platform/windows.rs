@@ -1,0 +1,233 @@
+use crate::core::{Action, Key, Mouse};
+use crate::detect::Front;
+use sdl3_sys::properties::SDL_GetPointerProperty;
+use sdl3_sys::video::*;
+use std::mem::{size_of, zeroed};
+use std::ptr::null_mut;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+#[derive(Default)]
+pub struct Output {
+    wheel: (f32, f32),
+}
+
+fn mouse(dx: i32, dy: i32, data: i32, flags: u32) {
+    let mi = MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 };
+    let input = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi } };
+    unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+}
+
+fn key(vk: u16, scan: u16, flags: u32) {
+    let both = [flags, flags | KEYEVENTF_KEYUP].map(|f| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: f, time: 0, dwExtraInfo: 0 },
+        },
+    });
+    unsafe { SendInput(2, both.as_ptr(), size_of::<INPUT>() as i32) };
+}
+
+impl Output {
+    pub fn new() -> Result<Self, String> {
+        Ok(Self::default())
+    }
+
+    pub fn send(&mut self, action: &Action) {
+        match *action {
+            Action::MoveTo(x, y) => {
+                // absolute over all monitors, 0..65536; the middle of the pixel, so that
+                // Windows rounds back to the same one
+                let [vx, vy, vw, vh] = [
+                    SM_XVIRTUALSCREEN,
+                    SM_YVIRTUALSCREEN,
+                    SM_CXVIRTUALSCREEN,
+                    SM_CYVIRTUALSCREEN,
+                ]
+                .map(|m| unsafe { GetSystemMetrics(m) } as i64);
+                let abs = |v: f32, start: i64, len: i64| {
+                    (((v.floor() as i64 - start) * 65536 + 32768) / len.max(1)) as i32
+                };
+                mouse(
+                    abs(x, vx, vw),
+                    abs(y, vy, vh),
+                    0,
+                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                );
+            }
+            Action::Button(m, down) => mouse(
+                0,
+                0,
+                0,
+                match (m, down) {
+                    (Mouse::Left, true) => MOUSEEVENTF_LEFTDOWN,
+                    (Mouse::Left, false) => MOUSEEVENTF_LEFTUP,
+                    (Mouse::Right, true) => MOUSEEVENTF_RIGHTDOWN,
+                    (Mouse::Right, false) => MOUSEEVENTF_RIGHTUP,
+                    (Mouse::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
+                    (Mouse::Middle, false) => MOUSEEVENTF_MIDDLEUP,
+                },
+            ),
+            Action::Tap(k) => {
+                let (vk, flags) = match k {
+                    Key::Enter => (VK_RETURN, 0),
+                    Key::Escape => (VK_ESCAPE, 0),
+                    Key::Backspace => (VK_BACK, 0),
+                    Key::Up => (VK_UP, KEYEVENTF_EXTENDEDKEY),
+                    Key::Down => (VK_DOWN, KEYEVENTF_EXTENDEDKEY),
+                    Key::Left => (VK_LEFT, KEYEVENTF_EXTENDEDKEY),
+                    Key::Right => (VK_RIGHT, KEYEVENTF_EXTENDEDKEY),
+                };
+                let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+                key(vk, scan, flags);
+            }
+            Action::Char(c) => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    key(0, *unit, KEYEVENTF_UNICODE);
+                }
+            }
+            Action::Scroll(x, y) => {
+                self.wheel.0 += x * 120.0;
+                self.wheel.1 += y * 120.0;
+                let (wx, wy) = (self.wheel.0.trunc(), self.wheel.1.trunc());
+                self.wheel = (self.wheel.0 - wx, self.wheel.1 - wy);
+                if wy != 0.0 {
+                    mouse(0, 0, wy as i32, MOUSEEVENTF_WHEEL);
+                }
+                if wx != 0.0 {
+                    mouse(0, 0, wx as i32, MOUSEEVENTF_HWHEEL);
+                }
+            }
+        }
+    }
+}
+
+pub fn init_app() {}
+
+pub fn allowed(_ask: bool) -> bool {
+    true
+}
+
+pub fn attach_console() {
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+pub fn front() -> Option<Front> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let mut front = Front { pid, ..Front::default() };
+        // the least access there is: enough for the path, and anti-cheat leaves it alone
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !process.is_null() {
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            if QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0 {
+                front.path = Some(String::from_utf16_lossy(&buf[..len as usize]).into());
+            }
+            CloseHandle(process);
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..n]);
+        // the desktop itself covers the screen too
+        if class != "Progman" && class != "WorkerW" {
+            let mut state = 0;
+            let exclusive = SHQueryUserNotificationState(&mut state) == 0
+                && state == QUNS_RUNNING_D3D_FULL_SCREEN;
+            let mut info: MONITORINFO = zeroed();
+            info.cbSize = size_of::<MONITORINFO>() as u32;
+            let mut r: RECT = zeroed();
+            let m = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let covers = GetMonitorInfoW(m, &mut info) != 0
+                && GetWindowRect(hwnd, &mut r) != 0
+                && r.left <= info.rcMonitor.left
+                && r.top <= info.rcMonitor.top
+                && r.right >= info.rcMonitor.right
+                && r.bottom >= info.rcMonitor.bottom;
+            // a maximized window with a title bar can reach over the edges as well
+            let titled = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION;
+            front.fullscreen = exclusive || (covers && !titled);
+        }
+        Some(front)
+    }
+}
+
+fn hwnd(window: *mut SDL_Window) -> HWND {
+    unsafe {
+        SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window),
+            SDL_PROP_WINDOW_WIN32_HWND_POINTER,
+            null_mut(),
+        )
+    }
+}
+
+pub fn init_window(window: *mut SDL_Window) {
+    unsafe {
+        let hwnd = hwnd(window);
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let style = style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
+    }
+}
+
+/// Puts a picture (premultiplied RGBA) on the screen as the whole window. A layered window
+/// needs no graphics driver features, so this works on any machine.
+pub fn present(window: *mut SDL_Window, x: i32, y: i32, w: i32, h: i32, rgba: &[u8]) {
+    unsafe {
+        let screen = GetDC(null_mut());
+        let dc = CreateCompatibleDC(screen);
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top row first
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..zeroed()
+        };
+        let mut bits = null_mut();
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if !bitmap.is_null() {
+            let to = std::slice::from_raw_parts_mut(bits as *mut u8, rgba.len());
+            for (d, s) in to.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+                d.copy_from_slice(&[s[2], s[1], s[0], s[3]]);
+            }
+            let old = SelectObject(dc, bitmap);
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            UpdateLayeredWindow(
+                hwnd(window),
+                screen,
+                &POINT { x, y },
+                &SIZE { cx: w, cy: h },
+                dc,
+                &POINT { x: 0, y: 0 },
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+            SelectObject(dc, old);
+            DeleteObject(bitmap);
+        }
+        DeleteDC(dc);
+        ReleaseDC(null_mut(), screen);
+        // stay above windows that became topmost later
+        SetWindowPos(hwnd(window), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}

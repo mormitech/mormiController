@@ -1,0 +1,212 @@
+//! Drives the real pointer and types real text with a virtual controller, through the same
+//! path a real one takes. It takes about ten seconds and moves your pointer.
+
+use crate::core::{View, group_at};
+use crate::{App, platform, sdl_error};
+use sdl3_sys::everything::*;
+use std::time::{Duration, Instant};
+
+struct Test {
+    app: App,
+    stick: *mut SDL_Joystick,
+    failed: u32,
+}
+
+fn cursor() -> (f32, f32) {
+    let mut p = (0.0, 0.0);
+    unsafe { SDL_GetGlobalMouseState(&mut p.0, &mut p.1) };
+    p
+}
+
+impl Test {
+    fn axis(&self, a: SDL_GamepadAxis, v: f32) {
+        unsafe { SDL_SetJoystickVirtualAxis(self.stick, a.0, (v * 32767.0) as i16) };
+    }
+
+    /// Triggers rest at the lowest value of their axis.
+    fn trigger(&self, a: SDL_GamepadAxis, v: f32) {
+        self.axis(a, v * 2.0 - 1.0);
+    }
+
+    fn left(&self, x: f32, y: f32) {
+        self.axis(SDL_GAMEPAD_AXIS_LEFTX, x);
+        self.axis(SDL_GAMEPAD_AXIS_LEFTY, y);
+    }
+
+    fn button(&self, b: SDL_GamepadButton, down: bool) {
+        unsafe { SDL_SetJoystickVirtualButton(self.stick, b.0, down) };
+    }
+
+    fn run(&mut self, ms: u64) {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            self.app.tick();
+        }
+    }
+
+    fn tap(&mut self, b: SDL_GamepadButton) {
+        self.button(b, true);
+        self.run(80);
+        self.button(b, false);
+        self.run(80);
+    }
+
+    fn check(&mut self, what: &str, ok: bool, detail: String) {
+        println!("{} {what}: {detail}", if ok { "ok  " } else { "FAIL" });
+        self.failed += !ok as u32;
+    }
+}
+
+fn near(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).abs() <= 1.5 && (a.1 - b.1).abs() <= 1.5
+}
+
+pub fn run() -> Result<(), String> {
+    if !platform::allowed(false) {
+        return Err("not allowed to send input (macOS: Privacy & Security, Accessibility)".into());
+    }
+    let mut app = App::new(false)?;
+    let stick = unsafe {
+        let mut desc: SDL_VirtualJoystickDesc = std::mem::zeroed();
+        desc.version = size_of::<SDL_VirtualJoystickDesc>() as u32;
+        desc.r#type = SDL_JOYSTICK_TYPE_GAMEPAD.0 as u16;
+        desc.naxes = 6;
+        desc.nbuttons = 15;
+        desc.name = c"Virtual test controller".as_ptr();
+        let id = SDL_AttachVirtualJoystick(&desc);
+        if id.0 == 0 {
+            return Err(sdl_error("virtual controller"));
+        }
+        // a real controller must not take part
+        app.pad.open(id);
+        SDL_OpenJoystick(id)
+    };
+    let mut t = Test { app, stick, failed: 0 };
+    let start = cursor();
+    t.left(0.0, 0.0);
+    t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.0);
+    t.trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.0);
+    t.run(200);
+    t.check("controller", t.app.pad.connected(), t.app.pad.describe());
+    t.check("resting pad", near(cursor(), start), format!("{start:?} -> {:?}", cursor()));
+
+    let (screen, scale) = crate::display_at(start);
+    let middle = (screen.x as f32 + screen.w as f32 / 2.0, screen.y as f32 + screen.h as f32 / 2.0);
+    t.app.out.send(&crate::core::Action::MoveTo(middle.0, middle.1));
+    t.run(100);
+    t.check("absolute move", near(cursor(), middle), format!("to {middle:?}, is {:?}", cursor()));
+
+    let before = cursor();
+    t.left(0.8, 0.0);
+    t.run(300);
+    t.left(0.0, 0.0);
+    t.run(100);
+    let after = cursor();
+    let ok = after.0 - before.0 > 60.0 && (after.1 - before.1).abs() <= 1.5;
+    t.check("stick moves the pointer", ok, format!("{before:?} -> {after:?}"));
+
+    let anchor = cursor();
+    t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1.0);
+    t.run(100);
+    t.left(0.0, 1.0);
+    t.run(500);
+    let out = cursor();
+    let ok = near(out, (anchor.0, anchor.1 + 90.0 * scale));
+    t.check("hook stretches in a straight line", ok, format!("{anchor:?} -> {out:?}"));
+    t.run(1500); // time to look at it
+    t.left(0.0, 0.0);
+    t.run(500);
+    t.check("hook springs back", near(cursor(), anchor), format!("{:?}", cursor()));
+    t.left(-1.0, 0.0);
+    t.run(500);
+    t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.0);
+    t.run(30);
+    t.left(0.0, 0.0);
+    t.run(100);
+    let ok = cursor().0 < anchor.0 - 80.0 * scale && t.app.core.view() == View::Hidden;
+    t.check("letting go of the trigger keeps the place", ok, format!("{:?}", cursor()));
+
+    // typing goes to a window of our own, and only if it really has the focus
+    let window = unsafe {
+        let w = SDL_CreateWindow(c"mormiController self-test".as_ptr(), 420, 120, SDL_WindowFlags(0));
+        SDL_StartTextInput(w);
+        SDL_RaiseWindow(w);
+        w
+    };
+    t.run(700);
+    // macOS gives a raised window the focus without making its program the active one, and the
+    // keys would go to another program. A click settles it.
+    unsafe {
+        let (mut x, mut y) = (0, 0);
+        SDL_GetWindowPosition(window, &mut x, &mut y);
+        t.app.out.send(&crate::core::Action::MoveTo(x as f32 + 210.0, y as f32 + 60.0));
+    }
+    t.run(100);
+    t.trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0);
+    t.run(100);
+    t.trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.0);
+    t.run(500);
+    let focus = |w| {
+        let front = platform::front().is_some_and(|f| f.pid == std::process::id());
+        front && unsafe { SDL_GetKeyboardFocus() == w }
+    };
+    if focus(window) {
+        t.tap(SDL_GAMEPAD_BUTTON_LEFT_STICK);
+        t.check("keyboard opens", matches!(t.app.core.view(), View::Keyboard { .. }), format!("{:?}", t.app.core.view()));
+        t.check("typing window keeps the focus", focus(window), String::new());
+        // H i, space, ő: (stick, button, LT, RB)
+        let d = 0.7;
+        let right = SDL_GAMEPAD_BUTTON_EAST;
+        t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1.0);
+        t.left(d, -d);
+        t.run(80);
+        t.tap(SDL_GAMEPAD_BUTTON_SOUTH);
+        t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.0);
+        t.left(1.0, 0.0);
+        t.run(80);
+        t.tap(SDL_GAMEPAD_BUTTON_WEST);
+        t.trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0);
+        t.run(80);
+        t.trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.0);
+        t.button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true);
+        t.left(d, -d);
+        t.run(80);
+        debug_assert_eq!(group_at((d, -d)), Some(1));
+        t.tap(SDL_GAMEPAD_BUTTON_NORTH);
+        t.run(1500); // time to look at it
+        t.button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false);
+        t.left(0.0, 0.0);
+        t.run(200);
+        let typed = t.app.typed.clone();
+        t.check("text arrives", typed == "Hi ő", format!("{typed:?}"));
+        t.tap(right);
+        t.check("keyboard closes", t.app.core.view() == View::Hidden, String::new());
+    } else {
+        println!("skip typing: the test window did not get the focus");
+    }
+
+    // Back + Start pauses, and the pointer then stays put
+    let combo = |t: &mut Test| {
+        t.button(SDL_GAMEPAD_BUTTON_BACK, true);
+        t.button(SDL_GAMEPAD_BUTTON_START, true);
+        t.run(100);
+        t.button(SDL_GAMEPAD_BUTTON_BACK, false);
+        t.button(SDL_GAMEPAD_BUTTON_START, false);
+        t.run(100);
+    };
+    combo(&mut t);
+    let before = cursor();
+    t.left(1.0, 0.0);
+    t.run(300);
+    t.left(0.0, 0.0);
+    t.check("paused", near(cursor(), before), format!("{before:?} -> {:?}", cursor()));
+    combo(&mut t);
+    t.check("resumed", t.app.pause_reason().is_none(), String::new());
+
+    t.app.out.send(&crate::core::Action::MoveTo(start.0, start.1));
+    unsafe { SDL_DestroyWindow(window) };
+    match t.failed {
+        0 => Ok(()),
+        n => Err(format!("{n} checks failed")),
+    }
+}

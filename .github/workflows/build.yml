@@ -1,0 +1,102 @@
+name: Build
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+# macOS is built and tested on a Mac (cargo test, mormicontroller selftest): GitHub's macOS
+# machines have long queues.
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Qp "/DVersion=$version" packaging\windows\installer.iss
+          if ($LASTEXITCODE) { throw 'ISCC failed' }
+      - name: Install, drive, uninstall
+        shell: pwsh
+        timeout-minutes: 5
+        run: scripts/windows-check.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-check
+          path: shots
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: mormiController-windows-x64-setup.exe
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: SDL's build needs, and a desktop to test on
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev \
+            wayland-protocols libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libdbus-1-dev \
+            libibus-1.0-dev libudev-dev libasound2-dev libpulse-dev xvfb openbox imagemagick
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: Drive the pointer (X11)
+        timeout-minutes: 5
+        run: |
+          mkdir -p shots
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -c '
+            openbox & sleep 1
+            target/release/mormicontroller selftest & test=$!
+            for i in $(seq -w 1 14); do sleep 0.7; import -window root shots/$i.png || true; done
+            wait $test'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-check
+          path: shots
+          if-no-files-found: ignore
+
+  # A draft, to be looked at before it is published. Windows only for now.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag is the Cargo.toml version
+        run: '[ "v$(grep -m1 "^version" Cargo.toml | cut -d"\"" -f2)" = "$GITHUB_REF_NAME" ]'
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: release
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd release && sha256sum * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" release/* --draft --generate-notes \
+            --title "mormiController $GITHUB_REF_NAME"

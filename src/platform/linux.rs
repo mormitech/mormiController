@@ -1,0 +1,186 @@
+//! X11 for now, which includes X11 programs under Wayland. Native Wayland needs libei through
+//! the desktop portal, or uinput.
+
+use crate::core::{Action, Key, Mouse};
+use crate::detect::Front;
+use sdl3_sys::surface::{SDL_CreateSurface, SDL_DestroySurface};
+use sdl3_sys::pixels::SDL_PIXELFORMAT_RGBA32;
+use sdl3_sys::video::*;
+use std::fs;
+use x11rb::connection::Connection;
+use x11rb::protocol::xproto::*;
+use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+pub struct Output {
+    x: RustConnection,
+    root: Window,
+    wheel: (f32, f32),
+}
+
+const SHIFT: u32 = 0xffe1;
+
+impl Output {
+    pub fn new() -> Result<Self, String> {
+        let (x, screen) = x11rb::connect(None).map_err(|e| format!("no X11 display: {e}"))?;
+        let root = x.setup().roots[screen].root;
+        Ok(Self { x, root, wheel: (0.0, 0.0) })
+    }
+
+    fn fake(&self, kind: u8, detail: u8, x: i16, y: i16) -> Res<()> {
+        self.x.xtest_fake_input(kind, detail, 0, self.root, x, y, 0)?;
+        Ok(())
+    }
+
+    fn click(&self, button: u8) -> Res<()> {
+        self.fake(BUTTON_PRESS_EVENT, button, 0, 0)?;
+        self.fake(BUTTON_RELEASE_EVENT, button, 0, 0)
+    }
+
+    /// Presses the key that makes `sym`; if the layout has none, a free key learns it first.
+    fn tap(&self, sym: u32) -> Res<()> {
+        let (min, max) = (self.x.setup().min_keycode, self.x.setup().max_keycode);
+        let map = self.x.get_keyboard_mapping(min, max - min + 1)?.reply()?;
+        let per = map.keysyms_per_keycode as usize;
+        let code_of = |s: u32, level: usize| {
+            map.keysyms.chunks(per).position(|k| k.get(level) == Some(&s)).map(|i| i as u8 + min)
+        };
+        let (code, shift) = if let Some(c) = code_of(sym, 0) {
+            (c, false)
+        } else if let Some(c) = code_of(sym, 1) {
+            (c, true)
+        } else {
+            let free = map.keysyms.chunks(per).rposition(|k| k.iter().all(|s| *s == 0));
+            let code = free.ok_or("no free key")? as u8 + min;
+            self.x.change_keyboard_mapping(1, code, 2, &[sym, sym])?;
+            self.x.sync()?;
+            self.fake(KEY_PRESS_EVENT, code, 0, 0)?;
+            self.fake(KEY_RELEASE_EVENT, code, 0, 0)?;
+            self.x.sync()?;
+            // programs look the key up when they get to it: give them time before clearing it
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            self.x.change_keyboard_mapping(1, code, 2, &[0, 0])?;
+            return Ok(());
+        };
+        let shift_code = code_of(SHIFT, 0).filter(|_| shift);
+        if let Some(s) = shift_code {
+            self.fake(KEY_PRESS_EVENT, s, 0, 0)?;
+        }
+        self.fake(KEY_PRESS_EVENT, code, 0, 0)?;
+        self.fake(KEY_RELEASE_EVENT, code, 0, 0)?;
+        if let Some(s) = shift_code {
+            self.fake(KEY_RELEASE_EVENT, s, 0, 0)?;
+        }
+        Ok(())
+    }
+
+    fn try_send(&mut self, action: &Action) -> Res<()> {
+        match *action {
+            Action::MoveTo(x, y) => {
+                self.fake(MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?
+            }
+            Action::Button(m, down) => {
+                let button = match m {
+                    Mouse::Left => 1,
+                    Mouse::Middle => 2,
+                    Mouse::Right => 3,
+                };
+                self.fake(if down { BUTTON_PRESS_EVENT } else { BUTTON_RELEASE_EVENT }, button, 0, 0)?
+            }
+            Action::Tap(k) => self.tap(match k {
+                Key::Enter => 0xff0d,
+                Key::Escape => 0xff1b,
+                Key::Backspace => 0xff08,
+                Key::Up => 0xff52,
+                Key::Down => 0xff54,
+                Key::Left => 0xff51,
+                Key::Right => 0xff53,
+            })?,
+            // Latin-1 characters are their own key symbol, the rest are Unicode + 0x1000000
+            Action::Char(c) => self.tap(match c as u32 {
+                u @ 0..=0xff => u,
+                0x151 => 0x1f5, // ő and ű have older names, which layouts use
+                0x150 => 0x1d5,
+                0x171 => 0x1fb,
+                0x170 => 0x1db,
+                u => 0x0100_0000 + u,
+            })?,
+            Action::Scroll(x, y) => {
+                self.wheel.0 += x;
+                self.wheel.1 += y;
+                while self.wheel.1.abs() >= 1.0 {
+                    self.click(if self.wheel.1 > 0.0 { 4 } else { 5 })?;
+                    self.wheel.1 -= self.wheel.1.signum();
+                }
+                while self.wheel.0.abs() >= 1.0 {
+                    self.click(if self.wheel.0 > 0.0 { 7 } else { 6 })?;
+                    self.wheel.0 -= self.wheel.0.signum();
+                }
+            }
+        }
+        self.x.flush()?;
+        Ok(())
+    }
+
+    pub fn send(&mut self, action: &Action) {
+        if let Err(e) = self.try_send(action) {
+            eprintln!("cannot send input: {e}");
+        }
+    }
+}
+
+pub fn init_app() {}
+
+pub fn allowed(_ask: bool) -> bool {
+    true
+}
+
+pub fn attach_console() {}
+
+/// The one system that says who has a controller open.
+fn has_pad_open(pid: u32) -> Option<bool> {
+    let fds = fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+    Some(fds.flatten().filter_map(|f| fs::read_link(f.path()).ok()).any(|target| {
+        let Some(name) = target.strip_prefix("/dev/input").ok().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        // event devices are keyboards and mice too: a controller has a joystick sibling
+        name.starts_with("js")
+            || fs::read_dir(format!("/sys/class/input/{name}/device")).is_ok_and(|d| {
+                d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("js"))
+            })
+    }))
+}
+
+fn active_window() -> Res<Front> {
+    let (x, screen) = x11rb::connect(None)?;
+    let root = x.setup().roots[screen].root;
+    let atom = |name: &str| -> Res<Atom> { Ok(x.intern_atom(false, name.as_bytes())?.reply()?.atom) };
+    let get = |window: Window, name: &str| -> Res<Vec<u32>> {
+        let p = x.get_property(false, window, atom(name)?, AtomEnum::ANY, 0, 64)?.reply()?;
+        Ok(p.value32().map(|v| v.collect()).unwrap_or_default())
+    };
+    let window = *get(root, "_NET_ACTIVE_WINDOW")?.first().ok_or("no active window")?;
+    let pid = *get(window, "_NET_WM_PID")?.first().ok_or("no pid")?;
+    let fullscreen = get(window, "_NET_WM_STATE")?.contains(&atom("_NET_WM_STATE_FULLSCREEN")?);
+    let path = fs::read_link(format!("/proc/{pid}/exe")).ok();
+    Ok(Front { pid, path, fullscreen, pad_open: has_pad_open(pid) })
+}
+
+pub fn front() -> Option<Front> {
+    active_window().ok()
+}
+
+pub fn init_window(window: *mut SDL_Window) {
+    unsafe {
+        // an empty shape: the mouse goes through everywhere
+        let (mut w, mut h) = (0, 0);
+        SDL_GetWindowSize(window, &mut w, &mut h);
+        let empty = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
+        SDL_SetWindowShape(window, empty);
+        SDL_DestroySurface(empty);
+    }
+}
