@@ -38,10 +38,11 @@ function Save-Screen($name) {
 Start-Process taskmgr
 Start-Sleep 3
 Save-Screen 'taskmgr'
-cmd /c "runas /trustlevel:0x20000 ""cmd /c \""$exe\"" selftest > $pwd\shots\ordinary.txt 2>&1"""
+Set-Content "$env:TEMP\ordinary.cmd" "@`"$exe`" selftest > `"$env:TEMP\ordinary.txt`" 2>&1" -Encoding ascii
+runas /trustlevel:0x20000 "$env:TEMP\ordinary.cmd"
 Start-Sleep 14
 "--- without administrator rights, Task Manager open (failures expected):"
-Get-Content shots\ordinary.txt -ErrorAction SilentlyContinue
+Get-Content "$env:TEMP\ordinary.txt" -ErrorAction SilentlyContinue | Tee-Object shots\ordinary.txt
 Get-Process mormicontroller -ErrorAction SilentlyContinue | Stop-Process -Force
 "--- with administrator rights, Task Manager open:"
 $test = Start-Process $exe selftest -PassThru -RedirectStandardOutput shots\selftest.txt -RedirectStandardError shots\selftest-err.txt

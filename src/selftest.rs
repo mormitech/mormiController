@@ -127,8 +127,8 @@ pub fn run() -> Result<(), String> {
     t.check("letting go of the trigger keeps the place", ok, format!("{:?}", cursor()));
 
     // LT in the middle of a fast move, twice, without letting the stick rest in between
-    for turn in ["first", "second"] {
-        t.left(0.0, -1.0);
+    for (turn, way) in [("up", -1.0), ("then down", 1.0)] {
+        t.left(0.0, way);
         t.run(60);
         t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1.0);
         t.run(16);
@@ -137,7 +137,7 @@ pub fn run() -> Result<(), String> {
             break;
         };
         t.run(400);
-        let ok = near(cursor(), (anchor.0, anchor.1 - 90.0 * scale));
+        let ok = near(cursor(), (anchor.0, anchor.1 + way * 90.0 * scale));
         t.check("hook during a fast move", ok, format!("{turn}: {anchor:?} -> {:?}", cursor()));
         t.trigger(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 0.0);
         t.run(30);
