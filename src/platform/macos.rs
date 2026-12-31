@@ -28,6 +28,27 @@ pub struct Output {
     wheel: (f32, f32),
     /// Modifiers that are down.
     mods: u8,
+    /// The last key that was pressed and held.
+    key_down: Option<u16>,
+}
+
+fn code(k: Key) -> u16 {
+    match k {
+        Key::Enter => 36,
+        Key::Escape => 53,
+        Key::Backspace => 51,
+        Key::Up => 126,
+        Key::Down => 125,
+        Key::Left => 123,
+        Key::Right => 124,
+        Key::Tab => 48,
+        Key::Delete => 117,
+        Key::Home => 115,
+        Key::End => 119,
+        Key::PageUp => 116,
+        Key::PageDown => 121,
+        Key::F(n) => [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111][n as usize - 1],
+    }
 }
 
 impl Output {
@@ -35,7 +56,7 @@ impl Output {
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
             .map_err(|_| "no event source".to_string())?;
         let at = CGEvent::new(source.clone()).map(|e| e.location()).unwrap_or(CGPoint::new(0., 0.));
-        Ok(Self { source, at, held: None, last_click: None, wheel: (0., 0.), mods: 0 })
+        Ok(Self { source, at, held: None, last_click: None, wheel: (0., 0.), mods: 0, key_down: None })
     }
 
     fn here(&self) -> CGPoint {
@@ -137,23 +158,18 @@ impl Output {
                 };
                 self.mouse(kind, m, self.at, clicks);
             }
+            Action::Hold(k, down) => {
+                let code = code(k);
+                if let Ok(e) = CGEvent::new_keyboard_event(self.source.clone(), code, down) {
+                    // a repeat, as a keyboard sends it
+                    let again = down && self.key_down == Some(code);
+                    self.key_down = down.then_some(code);
+                    e.set_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT, again as i64);
+                    e.post(CGEventTapLocation::HID);
+                }
+            }
             Action::Tap(k) => {
-                let code = match k {
-                    Key::Enter => 36,
-                    Key::Escape => 53,
-                    Key::Backspace => 51,
-                    Key::Up => 126,
-                    Key::Down => 125,
-                    Key::Left => 123,
-                    Key::Right => 124,
-                    Key::Tab => 48,
-                    Key::Delete => 117,
-                    Key::Home => 115,
-                    Key::End => 119,
-                    Key::PageUp => 116,
-                    Key::PageDown => 121,
-                    Key::F(n) => [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111][n as usize - 1],
-                };
+                let code = code(k);
                 self.key(code, true);
                 self.key(code, false);
             }

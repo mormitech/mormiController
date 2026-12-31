@@ -21,6 +21,8 @@ pub struct Output {
     wheel: (f32, f32),
     /// Spare keys that were given a character the layout does not have.
     taught: Vec<u8>,
+    /// Keys that are held.
+    down: Vec<u32>,
 }
 
 impl Drop for Output {
@@ -36,11 +38,30 @@ const SHIFT: u32 = 0xffe1;
 const ALT: u32 = 0xffe9;
 const TAB: u32 = 0xff09;
 
+fn code(k: Key) -> u32 {
+    match k {
+        Key::Enter => 0xff0d,
+        Key::Escape => 0xff1b,
+        Key::Backspace => 0xff08,
+        Key::Up => 0xff52,
+        Key::Down => 0xff54,
+        Key::Left => 0xff51,
+        Key::Right => 0xff53,
+        Key::Tab => TAB,
+        Key::Delete => 0xffff,
+        Key::Home => 0xff50,
+        Key::End => 0xff57,
+        Key::PageUp => 0xff55,
+        Key::PageDown => 0xff56,
+        Key::F(n) => 0xffbe + n as u32 - 1,
+    }
+}
+
 impl Output {
     pub fn new() -> Result<Self, String> {
         let (x, screen) = x11rb::connect(None).map_err(|e| format!("no X11 display: {e}"))?;
         let root = x.setup().roots[screen].root;
-        Ok(Self { x, root, wheel: (0.0, 0.0), taught: Vec::new() })
+        Ok(Self { x, root, wheel: (0.0, 0.0), taught: Vec::new(), down: Vec::new() })
     }
 
     fn fake(&self, kind: u8, detail: u8, x: i16, y: i16) -> Res<()> {
@@ -83,7 +104,7 @@ impl Output {
         let (min, max) = (self.x.setup().min_keycode, self.x.setup().max_keycode);
         let map = self.x.get_keyboard_mapping(min, max - min + 1)?.reply()?;
         let at = map.keysyms.chunks(map.keysyms_per_keycode as usize).position(|k| k[0] == sym);
-        let code = at.ok_or("no such modifier key")? as u8 + min;
+        let code = at.ok_or("no such key")? as u8 + min;
         self.fake(if down { KEY_PRESS_EVENT } else { KEY_RELEASE_EVENT }, code, 0, 0)
     }
 
@@ -140,22 +161,16 @@ impl Output {
                 };
                 self.fake(if down { BUTTON_PRESS_EVENT } else { BUTTON_RELEASE_EVENT }, button, 0, 0)?
             }
-            Action::Tap(k) => self.tap(match k {
-                Key::Enter => 0xff0d,
-                Key::Escape => 0xff1b,
-                Key::Backspace => 0xff08,
-                Key::Up => 0xff52,
-                Key::Down => 0xff54,
-                Key::Left => 0xff51,
-                Key::Right => 0xff53,
-                Key::Tab => TAB,
-                Key::Delete => 0xffff,
-                Key::Home => 0xff50,
-                Key::End => 0xff57,
-                Key::PageUp => 0xff55,
-                Key::PageDown => 0xff56,
-                Key::F(n) => 0xffbe + n as u32 - 1,
-            })?,
+            Action::Tap(k) => self.tap(code(k))?,
+            // the X server repeats it by itself
+            Action::Hold(k, down) if down != self.down.contains(&code(k)) => {
+                self.hold(code(k), down)?;
+                self.down.retain(|c| *c != code(k));
+                if down {
+                    self.down.push(code(k));
+                }
+            }
+            Action::Hold(..) => {}
             Action::Switcher(open) => {
                 self.hold(ALT, open)?;
                 if open {

@@ -88,12 +88,37 @@ pub struct Settings {
     pub other_combo: bool,
 }
 
+/// What the right stick does. No single way moves the view in every program, so its click goes
+/// through them, and the app remembers the choice for each program.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Stick {
+    /// The wheel: documents, web pages, lists.
+    #[default]
+    Scroll,
+    /// Held arrow keys: games, web maps.
+    Arrows,
+    /// Dragging with the middle button: 3D, drawing and map programs.
+    Drag,
+}
+
+impl Stick {
+    fn next(self) -> Self {
+        match self {
+            Stick::Scroll => Stick::Arrows,
+            Stick::Arrows => Stick::Drag,
+            Stick::Drag => Stick::Scroll,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     MoveTo(f32, f32),
     Button(Mouse, bool),
-    /// Press and release. Only `Mods` and the switcher hold a key.
+    /// Press and release at once. Text fields are happy with it; games look at what is down.
     Tap(Key),
+    /// Hold a key or let go of it. Down again while it is down is a repeat, as keyboards do.
+    Hold(Key, bool),
     Char(char),
     /// Wheel notches, fractions allowed; y up, x right.
     Scroll(f32, f32),
@@ -212,6 +237,9 @@ const DEADZONE: f32 = 0.15;
 const REST: f32 = 0.25;
 const POINTER_SPEED: f32 = 1500.0; // px/s at full tilt and 100% display scale
 const SCROLL_SPEED: f32 = 18.0; // notches/s at full tilt
+const DRAG_SPEED: f32 = 900.0; // px/s at full tilt
+/// How far the pointer goes back to drag on when it has reached the edge of the screen.
+const REGRAB: f32 = 400.0;
 const GYRO_SPEED: f32 = 700.0; // px per radian
 const PRESS: f32 = 0.35;
 const RELEASE: f32 = 0.2;
@@ -234,6 +262,18 @@ fn curve(v: (f32, f32), power: f32) -> (f32, f32) {
     }
     let out = ((len.min(1.0) - DEADZONE) / (1.0 - DEADZONE)).powf(power);
     (v.0 / len * out, v.1 / len * out)
+}
+
+/// The arrow keys for a tilt, two of them on a diagonal. `was` are those that are down: they stay
+/// a little longer, so that nothing flutters at the borders.
+fn arrows_at(stick: (f32, f32), was: u32) -> u32 {
+    let len = stick.0.hypot(stick.1);
+    if len <= if was == 0 { PRESS } else { REST } {
+        return 0;
+    }
+    let sides = [(btn::UP, -stick.1), (btn::DOWN, stick.1), (btn::LEFT, -stick.0), (btn::RIGHT, stick.0)];
+    let on = |(bit, v): &(u32, f32)| v / len > if was & bit != 0 { 0.33 } else { 0.43 };
+    sides.iter().filter(|s| on(s)).map(|s| s.0).sum()
 }
 
 /// Snaps a direction to the nearest 45 degrees when it is close to it.
@@ -293,6 +333,9 @@ impl Repeat {
     }
 }
 
+const ARROWS: [(u32, Key); 4] =
+    [(btn::UP, Key::Up), (btn::DOWN, Key::Down), (btn::LEFT, Key::Left), (btn::RIGHT, Key::Right)];
+
 #[derive(Default)]
 pub struct Core {
     prev: u32,
@@ -317,6 +360,16 @@ pub struct Core {
     /// Modifiers held down for a mouse button, and Ctrl for the wheel (zoom).
     mouse_mods: u8,
     wheel_ctrl: bool,
+    stick: Stick,
+    /// The right stick was clicked, and Back was not down (both together can pause).
+    rs_alone: bool,
+    /// Arrow keys that the right stick asks for, and all that are down.
+    stick_keys: u32,
+    keys: u32,
+    /// Where the pointer was before the right stick began to drag, and whether the drag has
+    /// reached the edge of the screen.
+    grab: Option<(f32, f32)>,
+    at_edge: bool,
     /// LT was pulled while the stick was frozen: the hook starts when the stick is let go.
     lt_waits: bool,
     /// X was pressed with the stick at rest and deletes.
@@ -354,6 +407,14 @@ impl Core {
         self.settings = settings;
     }
 
+    pub fn stick(&self) -> Stick {
+        self.stick
+    }
+
+    pub fn set_stick(&mut self, stick: Stick) {
+        self.stick = stick;
+    }
+
     /// Modifiers that wait for a key: for the next one only, and locked.
     pub fn modifiers(&self) -> (u8, u8) {
         (self.once, self.locked)
@@ -377,6 +438,7 @@ impl Core {
     /// nothing until they are pressed again.
     pub fn release(&mut self, pad: &Pad) -> Vec<Action> {
         let mut out: Vec<_> = self.held.drain(..).map(|m| Action::Button(m, false)).collect();
+        out.extend(ARROWS.iter().filter(|a| self.keys & a.0 != 0).map(|a| Action::Hold(a.1, false)));
         if self.switcher {
             out.extend([Action::Tap(Key::Escape), Action::Switcher(false)]);
         }
@@ -389,6 +451,7 @@ impl Core {
         let pad = self.mapped(pad, self.settings.swap_a);
         *self = Core {
             settings: self.settings,
+            stick: self.stick,
             map: (self.settings.swap_triggers, self.settings.swap_a),
             prev: pad.buttons,
             lt_down: pad.lt > RELEASE,
@@ -451,7 +514,7 @@ impl Core {
         self.rt_down = edge(rt_was, pad.rt);
 
         // someone else (a real mouse) moved the pointer: continue from there
-        let pos = match self.pos {
+        let mut pos = match self.pos {
             Some(p) if (p.0 - cursor.0).abs() < 2.0 && (p.1 - cursor.1).abs() < 2.0 => p,
             _ => cursor,
         };
@@ -500,20 +563,41 @@ impl Core {
             self.keyboard = !self.keyboard;
             self.hook = None;
         }
-        let arrows = [
-            (btn::UP, Key::Up),
-            (btn::DOWN, Key::Down),
-            (btn::LEFT, Key::Left),
-            (btn::RIGHT, Key::Right),
-        ];
-        for (i, (bit, key)) in arrows.into_iter().enumerate() {
-            if self.repeat[i].step(pad.buttons & bit != 0, dt) {
+        let pointing = !self.switcher && !self.keyboard && self.roster.is_none();
+        if pressed & btn::RS != 0 {
+            self.rs_alone = true;
+        }
+        self.rs_alone &= pad.buttons & btn::BACK == 0;
+        if released & btn::RS != 0 && std::mem::take(&mut self.rs_alone) && pointing {
+            self.stick = self.stick.next();
+        }
+        let by_keys = pointing && self.stick == Stick::Arrows;
+        self.stick_keys = if by_keys { arrows_at(pad.rs, self.stick_keys) } else { 0 };
+        let wanted = pad.buttons | self.stick_keys;
+        for (i, (bit, key)) in ARROWS.into_iter().enumerate() {
+            let down = wanted & bit != 0;
+            if self.repeat[i].step(down, dt) {
                 if self.switcher {
                     out.push(Action::Tap(key));
-                } else {
+                } else if self.keys & bit == 0 && self.once | self.locked != 0 {
                     self.press(&mut out, Action::Tap(key));
+                } else {
+                    self.keys |= bit;
+                    out.push(Action::Hold(key, true));
                 }
             }
+            if self.keys & bit != 0 && (!down || self.switcher) {
+                self.keys &= !bit;
+                out.push(Action::Hold(key, false));
+            }
+        }
+        // dragging has ended: the pointer goes back to where it was
+        let dragging = pointing && self.stick == Stick::Drag && self.hook.is_none() && curve(pad.rs, 1.0) != (0.0, 0.0);
+        if !dragging && let Some(start) = self.grab.take() {
+            self.mouse(&mut out, Mouse::Middle, false);
+            out.push(Action::MoveTo(start.0, start.1));
+            pos = start;
+            self.pos = Some(pos);
         }
         // a mouse button can be let go in either mode
         for (bit, m) in [(btn::X, Mouse::Right), (btn::Y, Mouse::Middle)] {
@@ -668,12 +752,36 @@ impl Core {
             let s = POINTER_SPEED * scale * dt;
             (pos.0 + v.0 * s + tilt.0, pos.1 + v.1 * s + tilt.1)
         };
+        // the map follows the pointer, so that it moves the other way than the stick
+        let rs = curve(pad.rs, 2.0);
+        let mut target = target;
+        if self.stick == Stick::Drag && self.hook.is_none() && rs != (0.0, 0.0) {
+            if self.grab.is_none() && self.held.is_empty() {
+                self.grab = Some(pos);
+                self.at_edge = false;
+                self.mouse(out, Mouse::Middle, true);
+            }
+            if let Some(start) = &mut self.grab {
+                *start = (start.0 + target.0 - pos.0, start.1 + target.1 - pos.1);
+                if std::mem::take(&mut self.at_edge) {
+                    // let go, go back a bit and take hold again
+                    let len = rs.0.hypot(rs.1);
+                    let back = REGRAB * scale / len;
+                    target = (target.0 + rs.0 * back, target.1 + rs.1 * back);
+                    self.mouse(out, Mouse::Middle, false);
+                    out.push(Action::MoveTo(target.0, target.1));
+                    self.mouse(out, Mouse::Middle, true);
+                }
+                let s = DRAG_SPEED * scale * dt;
+                target = (target.0 - rs.0 * s, target.1 - rs.1 * s);
+            }
+        }
         if target != pos {
             self.pos = Some(target);
             out.push(Action::MoveTo(target.0, target.1));
         }
 
-        let wheel = curve(pad.rs, 2.0);
+        let wheel = if self.stick == Stick::Scroll { rs } else { (0.0, 0.0) };
         let zoom = wheel != (0.0, 0.0) && (self.once | self.locked) & mods::CTRL != 0;
         if zoom != self.wheel_ctrl {
             self.wheel_ctrl = zoom;
@@ -688,7 +796,7 @@ impl Core {
         if pressed & btn::X != 0 {
             self.mouse(out, Mouse::Right, true);
         }
-        if pressed & btn::Y != 0 {
+        if pressed & btn::Y != 0 && self.grab.is_none() {
             self.mouse(out, Mouse::Middle, true);
         }
         if pressed & btn::A != 0 {
@@ -702,6 +810,7 @@ impl Core {
     /// The pointer was stopped by a screen edge.
     pub fn clamped(&mut self, pos: (f32, f32)) {
         self.pos = Some(pos);
+        self.at_edge = true;
         if let Some(h) = &mut self.hook {
             h.pos = pos;
         }
@@ -1072,5 +1181,71 @@ mod tests {
         let p = Pad { buttons: btn::DOWN, ..pad() };
         assert_eq!(run(&mut c, p, 45, &mut at).len(), 1);
         assert!(run(&mut c, p, 60, &mut at).len() > 5);
+    }
+
+    #[test]
+    fn arrow_keys_stay_down() {
+        // a game asks whether the key is down now, so a tap is not enough
+        let (mut c, mut at) = (Core::default(), (0.0, 0.0));
+        let p = Pad { buttons: btn::DOWN, ..pad() };
+        let sent = run(&mut c, p, 100, &mut at);
+        assert!(sent.iter().all(|a| *a == Action::Hold(Key::Down, true)), "{sent:?}");
+        assert_eq!(run(&mut c, pad(), 5, &mut at), [Action::Hold(Key::Down, false)]);
+        run(&mut c, p, 2, &mut at);
+        assert_eq!(c.release(&p), [Action::Hold(Key::Down, false)], "nor after a pause");
+        assert_eq!(run(&mut c, pad(), 5, &mut at), []);
+    }
+
+    fn click_rs(c: &mut Core, at: &mut (f32, f32)) {
+        run(c, Pad { buttons: btn::RS, ..pad() }, 3, at);
+        run(c, pad(), 3, at);
+    }
+
+    #[test]
+    fn right_stick_moves_maps_with_arrow_keys() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        let up = Pad { rs: (0.0, -1.0), ..pad() };
+        assert!(matches!(run(&mut c, up, 1, &mut at)[..], [Action::Scroll(..)]));
+        click_rs(&mut c, &mut at);
+        assert_eq!(c.stick(), Stick::Arrows);
+        let hold = Action::Hold;
+        assert_eq!(run(&mut c, up, 10, &mut at), [hold(Key::Up, true)]);
+        // to a diagonal, with the left stick free for the pointer
+        let sent = run(&mut c, Pad { rs: (0.7, -0.7), ls: (1.0, 0.0), ..pad() }, 10, &mut at);
+        assert!(sent.contains(&hold(Key::Right, true)) && !sent.contains(&hold(Key::Up, false)));
+        assert!(at.0 > 550.0 && at.1 == 500.0);
+        let sent = run(&mut c, pad(), 5, &mut at);
+        assert_eq!(sent, [hold(Key::Up, false), hold(Key::Right, false)]);
+        // a pause keeps the mode, Back with the click is not a click, another click goes on
+        c.release(&pad());
+        run(&mut c, Pad { buttons: btn::BACK, ..pad() }, 2, &mut at);
+        run(&mut c, Pad { buttons: btn::BACK | btn::RS, ..pad() }, 2, &mut at);
+        run(&mut c, pad(), 2, &mut at);
+        assert_eq!(c.stick(), Stick::Arrows);
+        click_rs(&mut c, &mut at);
+        assert_eq!(c.stick(), Stick::Drag);
+        click_rs(&mut c, &mut at);
+        assert_eq!(c.stick(), Stick::Scroll);
+    }
+
+    #[test]
+    fn right_stick_drags_maps() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        c.set_stick(Stick::Drag);
+        let right = Pad { rs: (1.0, 0.0), ..pad() };
+        let (down, up) = (Action::Button(Mouse::Middle, true), Action::Button(Mouse::Middle, false));
+        let sent = run(&mut c, right, 20, &mut at);
+        assert_eq!(sent[0], down);
+        assert!(at.0 < 400.0 && !sent.contains(&up), "{at:?}");
+        // at the edge of the screen it takes hold again further back
+        let edge = at;
+        c.clamped(at);
+        let sent = run(&mut c, right, 1, &mut at);
+        assert!(sent.contains(&up) && sent.contains(&down) && at.0 > edge.0 + 300.0, "{sent:?}");
+        assert_eq!(run(&mut c, pad(), 3, &mut at), [up, Action::MoveTo(500.0, 500.0)]);
+        // the keyboard ends it too
+        run(&mut c, right, 5, &mut at);
+        let sent = run(&mut c, Pad { buttons: btn::LS, ..right }, 3, &mut at);
+        assert_eq!((sent.contains(&up), at), (true, (500.0, 500.0)));
     }
 }

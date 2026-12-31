@@ -3,7 +3,7 @@
 Use your computer with a game controller: move the pointer, click, scroll and type from the
 sofa. Free and open source, for **Windows, macOS and Linux**.
 
-Status: **0.5, a proof of concept.** There is a Windows installer; on macOS and Linux build it
+Status: **0.6, a proof of concept.** There is a Windows installer; on macOS and Linux build it
 yourself for now. See [PLAN.md](PLAN.md) for where this is going.
 
 ## Download
@@ -29,7 +29,8 @@ Names as on an Xbox controller.
 | LT | **hook** | Shift |
 | LB, hold | **shortcuts** | shortcuts; a tap deletes |
 | RB | hold to point with the gyroscope | digits, symbols, accents |
-| Right stick | scroll | |
+| Right stick | scroll, arrow keys or drag the view | |
+| Right stick click | choose which of the three | |
 | D-pad | arrow keys | arrow keys |
 | Left stick click | open the keyboard | close it |
 | Back (View) | open the window switcher (Alt+Tab), again to go to the chosen window | |
@@ -52,6 +53,16 @@ once.
 per letter.
 
 ![The radial keyboard](docs/keyboard.png)
+
+**The right stick.** It scrolls like a mouse wheel. That is not what every program moves its view with,
+so a click goes on to the next way, and a message shows which one is on:
+
+* **Scroll:** documents, web pages, lists.
+* **Arrow keys**, held down, two at a time on a diagonal: strategy games such as StarCraft, web maps.
+* **Drag the view** with the middle mouse button: 3D, drawing and map programs. The speed follows the
+  stick, and the pointer comes back to its place afterwards.
+
+The choice is remembered for each program, and the left stick moves the pointer all the while.
 
 **The shortcuts.** Hold LB, tilt the stick towards a group and press a button: F1 to F12, copy and
 paste, Home and End, or minimize, maximize, full screen and close for the window in front. Ctrl, Shift,

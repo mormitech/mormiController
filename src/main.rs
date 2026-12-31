@@ -10,7 +10,7 @@ mod selftest;
 mod tray;
 mod update;
 
-use crate::core::{Action, Core, Pad, Settings, View, btn, mod_names};
+use crate::core::{Action, Core, Pad, Settings, Stick, View, btn, mod_names};
 use detect::{Front, Inspector, Traits, Verdict};
 use sdl3_sys::everything::*;
 use std::ptr::null_mut;
@@ -63,6 +63,9 @@ pub struct App {
     owned: bool,
     combo: bool,
     settings: Settings,
+    /// What the right stick does in which program, and the program in front.
+    sticks: config::Sticks,
+    program: Option<(u32, String)>,
     /// What the user has just switched, shown for a moment.
     news: Option<(&'static str, Instant)>,
     last: Instant,
@@ -71,6 +74,9 @@ pub struct App {
     typed: String,
     /// Keys that arrived there, with the modifiers, and requests to close it.
     keys: Vec<(u32, u16)>,
+    /// Keys let go of there, and what the middle button did.
+    keys_up: Vec<u32>,
+    middle: Vec<bool>,
     closed: u32,
 }
 
@@ -125,11 +131,15 @@ impl App {
             owned: false,
             combo: false,
             settings: Settings::default(),
+            sticks: config::Sticks::new(),
+            program: None,
             news: None,
             last: Instant::now(),
             quit: false,
             typed: String::new(),
             keys: Vec::new(),
+            keys_up: Vec::new(),
+            middle: Vec::new(),
             closed: 0,
         })
     }
@@ -147,6 +157,12 @@ impl App {
                 }
             } else if kind == SDL_EVENT_KEY_DOWN {
                 self.keys.push((e.key.key.0, e.key.r#mod.0));
+            } else if kind == SDL_EVENT_KEY_UP {
+                self.keys_up.push(e.key.key.0);
+            } else if kind == SDL_EVENT_MOUSE_BUTTON_DOWN || kind == SDL_EVENT_MOUSE_BUTTON_UP {
+                if i32::from(e.button.button) == 2 {
+                    self.middle.push(kind == SDL_EVENT_MOUSE_BUTTON_DOWN);
+                }
             } else if kind == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
                 self.closed += 1;
             } else if kind == SDL_EVENT_TEXT_INPUT {
@@ -193,6 +209,38 @@ impl App {
     fn configure(&mut self, settings: Settings) {
         self.settings = settings;
         self.core.configure(settings);
+    }
+
+    /// Another program came to the front: the right stick does what was chosen there.
+    fn follow_program(&mut self) {
+        let front = self.seen.as_ref().and_then(|s| {
+            let seen = s.lock().ok()?;
+            let front = &seen.as_ref()?.0;
+            if self.program.as_ref().is_some_and(|p| p.0 == front.pid) {
+                return None;
+            }
+            let name = front.path.as_ref()?.file_name()?.to_string_lossy().to_lowercase();
+            Some((front.pid, name))
+        });
+        if let Some(program) = front {
+            self.core.set_stick(self.sticks.get(&program.1).copied().unwrap_or_default());
+            self.program = Some(program);
+        }
+    }
+
+    /// The right stick was clicked.
+    fn stick_changed(&mut self) {
+        let stick = self.core.stick();
+        let text = match stick {
+            Stick::Scroll => "Right stick: scroll",
+            Stick::Arrows => "Right stick: arrow keys",
+            Stick::Drag => "Right stick: drag the view",
+        };
+        self.news = Some((text, Instant::now()));
+        if let Some((_, name)) = &self.program {
+            self.sticks.insert(name.clone(), stick);
+            config::save(&self.settings, &self.sticks);
+        }
     }
 
     /// The line in the corner: news first, then modifiers that wait for a key.
@@ -272,7 +320,13 @@ impl App {
         unsafe { SDL_GetGlobalMouseState(&mut cursor.0, &mut cursor.1) };
         let (screen, scale) = display_at(cursor);
         if self.active && self.pad.connected() {
-            for action in self.core.step(&pad, dt, cursor, scale) {
+            self.follow_program();
+            let stick = self.core.stick();
+            let actions = self.core.step(&pad, dt, cursor, scale);
+            if self.core.stick() != stick {
+                self.stick_changed();
+            }
+            for action in actions {
                 let action = match action {
                     Action::MoveTo(x, y) => {
                         let inside = keep_on_screen((x, y));
@@ -352,7 +406,9 @@ fn run() -> Result<(), String> {
     let Some(_lock) = only_one(&lock) else { return Err("mormiController is already running".into()) };
     let mut app = App::new(true)?;
     let allowed = platform::allowed(true);
-    app.configure(config::load());
+    let (settings, sticks) = config::load();
+    app.configure(settings);
+    app.sticks = sticks;
     let mut tray = tray::Tray::new();
     let updater = update::Updater::new();
     while !app.quit {
@@ -362,7 +418,7 @@ fn run() -> Result<(), String> {
             Some(tray::Click::Quit) => app.quit = true,
             Some(tray::Click::Settings(settings)) => {
                 app.configure(settings);
-                config::save(&settings);
+                config::save(&settings, &app.sticks);
             }
             Some(tray::Click::Check) => updater.check(),
             Some(tray::Click::Update) => updater.update(),
