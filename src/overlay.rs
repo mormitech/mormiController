@@ -1,6 +1,7 @@
 //! The pictures on the screen: the keyboard, the shortcut roster, the dots and the message.
 
 use crate::core::{FACE, GROUPS, ROSTER, View, btn, letter, mod_names};
+use crate::core::MORE;
 use crate::platform;
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use sdl3_sys::everything::*;
@@ -113,13 +114,13 @@ pub fn keyboard(group: Option<usize>, shift: bool, symbols: bool, swapped: bool,
 }
 
 /// Shortcuts, window actions and modifiers.
-pub fn roster(group: Option<usize>, once: u8, locked: u8, s: f32) -> Pixmap {
+pub fn roster(group: Option<usize>, once: u8, locked: u8, more: bool, s: f32) -> Pixmap {
     let side = (WHEEL * s).round().max(1.0);
     let mut map = Pixmap::new(side as u32, side as u32).expect("a size above zero");
     let c = side / 2.0;
-    circle(&mut map, c, c, 268.0 * s, &paint(18, 21, 28, 235));
+    circle(&mut map, c, c, 268.0 * s, &if more { paint(34, 22, 44, 240) } else { paint(18, 21, 28, 235) });
     ring(&mut map, c, c, 267.0 * s, 1.5 * s, &paint(255, 255, 255, 50));
-    for (g, items) in ROSTER.iter().enumerate() {
+    for (g, items) in if more { &MORE } else { &ROSTER }.iter().enumerate() {
         let (sin, cos) = (g as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
         let (x, y) = (c + sin * 192.0 * s, c - cos * 192.0 * s);
         let on = group == Some(g);
@@ -135,6 +136,9 @@ pub fn roster(group: Option<usize>, once: u8, locked: u8, s: f32) -> Pixmap {
         }
     }
     let mut lines = vec![if group.is_some() { "press A B X Y" } else { "tilt the stick" }.to_string()];
+    if group.is_none() && !more {
+        lines.push("hold RT: more".into());
+    }
     if once != 0 {
         lines.push(format!("{} + next key", mod_names(once)));
     }
@@ -392,10 +396,10 @@ impl Overlay {
                 let map = keyboard(group, shift, symbols, swapped, scale * size * self.keyboard.density());
                 self.keyboard.show(centre, (side, side), &map);
             }
-            View::Roster { group, once, locked } => {
+            View::Roster { group, once, locked, more } => {
                 let (centre, size) = place(screen, avoid, WHEEL * scale, scale);
                 let side = WHEEL * scale * size;
-                let map = roster(group, once, locked, scale * size * self.keyboard.density());
+                let map = roster(group, once, locked, more, scale * size * self.keyboard.density());
                 self.keyboard.show(centre, (side, side), &map);
             }
         }

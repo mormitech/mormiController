@@ -68,6 +68,21 @@ fn code(k: Key) -> (u16, u16, u32) {
         Key::PageUp => (VK_PRIOR, KEYEVENTF_EXTENDEDKEY),
         Key::PageDown => (VK_NEXT, KEYEVENTF_EXTENDEDKEY),
         Key::F(n) => (VK_F1 + n as u16 - 1, 0),
+        Key::Space => (VK_SPACE, 0),
+        Key::Insert => (VK_INSERT, KEYEVENTF_EXTENDEDKEY),
+        Key::CapsLock => (VK_CAPITAL, 0),
+        Key::NumLock => (VK_NUMLOCK, KEYEVENTF_EXTENDEDKEY),
+        Key::ScrollLock => (VK_SCROLL, 0),
+        Key::Pause => (VK_PAUSE, 0),
+        Key::PrintScreen => (VK_SNAPSHOT, KEYEVENTF_EXTENDEDKEY),
+        Key::Menu => (VK_APPS, KEYEVENTF_EXTENDEDKEY),
+        Key::PlayPause => (VK_MEDIA_PLAY_PAUSE, KEYEVENTF_EXTENDEDKEY),
+        Key::Stop => (VK_MEDIA_STOP, KEYEVENTF_EXTENDEDKEY),
+        Key::Previous => (VK_MEDIA_PREV_TRACK, KEYEVENTF_EXTENDEDKEY),
+        Key::Next => (VK_MEDIA_NEXT_TRACK, KEYEVENTF_EXTENDEDKEY),
+        Key::Mute => (VK_VOLUME_MUTE, KEYEVENTF_EXTENDEDKEY),
+        Key::VolumeUp => (VK_VOLUME_UP, KEYEVENTF_EXTENDEDKEY),
+        Key::VolumeDown => (VK_VOLUME_DOWN, KEYEVENTF_EXTENDEDKEY),
     };
     (vk, unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16, flags)
 }

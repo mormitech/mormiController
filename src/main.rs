@@ -479,8 +479,9 @@ fn render(dir: &str) -> Result<(), String> {
     save(overlay::keyboard(None, false, false, false, 1.0), "keyboard.png")?;
     save(overlay::keyboard(Some(1), true, false, false, 1.0), "keyboard-shift.png")?;
     save(overlay::keyboard(Some(0), false, true, false, 1.0), "keyboard-symbols.png")?;
-    save(overlay::roster(Some(4), 1, 2, 1.0), "roster.png")?;
-    save(overlay::roster(None, 0, 0, 1.0), "roster-rest.png")?;
+    save(overlay::roster(Some(4), 1, 2, false, 1.0), "roster.png")?;
+    save(overlay::roster(None, 0, 0, true, 1.0), "roster-more.png")?;
+    save(overlay::roster(None, 0, 0, false, 1.0), "roster-rest.png")?;
     save(overlay::frozen(8.0), "frozen-large.png")?;
     save(overlay::message("mormiController is ON", 1.0), "message.png")?;
     save(overlay::hook(8.0), "hook-large.png")?;
