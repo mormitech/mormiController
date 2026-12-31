@@ -1,7 +1,8 @@
 //! Drives the real pointer and types real text with a virtual controller, through the same
 //! path a real one takes. It takes about ten seconds and moves your pointer.
 
-use crate::core::{Action, Settings, View, group_at};
+use crate::core::{Action, Stick, View, group_at};
+use crate::detect::{Front, Traits, Verdict};
 use crate::{App, platform, sdl_error};
 use sdl3_sys::everything::*;
 #[cfg(not(target_os = "linux"))]
@@ -299,7 +300,7 @@ pub fn run() -> Result<(), String> {
         let ok = held == ((1, 0), (1, 0)) && count(&t, SDLK_UP).1 == 1 && count(&t, SDLK_RIGHT).1 == 1;
         t.check("right stick holds two arrow keys", ok, format!("{held:?}"));
         // the same by dragging; the pointer is in the test window
-        t.app.configure(Settings { drag: true, ..Settings::default() });
+        t.tap(SDL_GAMEPAD_BUTTON_RIGHT_STICK);
         let mut place = (0, 0);
         unsafe { SDL_GetWindowPosition(window, &mut place.0, &mut place.1) };
         let start = (place.0 as f32 + 300.0, place.1 as f32 + 60.0);
@@ -314,9 +315,32 @@ pub fn run() -> Result<(), String> {
         let ok = there.0 < start.0 - 40.0 && near(cursor(), start) && t.app.middle == [true, false];
         let detail = format!("{start:?} -> {there:?} -> {:?}, {:?}", cursor(), t.app.middle);
         t.check("right stick drags with the middle button", ok, detail);
-        t.app.configure(Settings::default());
         t.tap(SDL_GAMEPAD_BUTTON_RIGHT_STICK);
-        t.check("right stick scrolls again", !t.app.core.pan(), String::new());
+        t.check("right stick scrolls again", t.app.core.stick() == Stick::Scroll, String::new());
+    }
+
+    // each program keeps its own choice
+    {
+        let front = |pid, name: &str| {
+            let front = Front { pid, path: Some(name.into()), fullscreen: false, pad_open: None };
+            Some((front, Traits::default(), Verdict::Active))
+        };
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(front(1, "Game.exe")));
+        t.app.seen = Some(seen.clone());
+        t.run(50);
+        t.app.core.set_stick(Stick::Arrows);
+        t.app.sticks.insert("game.exe".into(), Stick::Arrows);
+        let mut found = Vec::new();
+        for (pid, name) in [(2, "editor.exe"), (3, "GAME.exe")] {
+            *seen.lock().unwrap() = front(pid, name);
+            t.run(50);
+            found.push(t.app.core.stick());
+        }
+        t.app.seen = None;
+        t.app.program = None;
+        t.app.core.set_stick(Stick::Scroll);
+        let ok = found == [Stick::Scroll, Stick::Arrows];
+        t.check("right stick is remembered per program", ok, format!("{found:?}"));
     }
 
     // the shortcut roster

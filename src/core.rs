@@ -86,8 +86,29 @@ pub struct Settings {
     pub swap_a: bool,
     /// Pause with Back + right stick click, for those whose Back + Start does something else.
     pub other_combo: bool,
-    /// The right stick moves maps by dragging with the middle button, not with the arrow keys.
-    pub drag: bool,
+}
+
+/// What the right stick does. No single way moves the view in every program, so its click goes
+/// through them, and the app remembers the choice for each program.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Stick {
+    /// The wheel: documents, web pages, lists.
+    #[default]
+    Scroll,
+    /// Held arrow keys: games, web maps.
+    Arrows,
+    /// Dragging with the middle button: 3D, drawing and map programs.
+    Drag,
+}
+
+impl Stick {
+    fn next(self) -> Self {
+        match self {
+            Stick::Scroll => Stick::Arrows,
+            Stick::Arrows => Stick::Drag,
+            Stick::Drag => Stick::Scroll,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -339,8 +360,7 @@ pub struct Core {
     /// Modifiers held down for a mouse button, and Ctrl for the wheel (zoom).
     mouse_mods: u8,
     wheel_ctrl: bool,
-    /// The right stick moves maps instead of scrolling; its click switches.
-    pan: bool,
+    stick: Stick,
     /// The right stick was clicked, and Back was not down (both together can pause).
     rs_alone: bool,
     /// Arrow keys that the right stick asks for, and all that are down.
@@ -387,9 +407,12 @@ impl Core {
         self.settings = settings;
     }
 
-    /// The right stick moves maps.
-    pub fn pan(&self) -> bool {
-        self.pan
+    pub fn stick(&self) -> Stick {
+        self.stick
+    }
+
+    pub fn set_stick(&mut self, stick: Stick) {
+        self.stick = stick;
     }
 
     /// Modifiers that wait for a key: for the next one only, and locked.
@@ -428,7 +451,7 @@ impl Core {
         let pad = self.mapped(pad, self.settings.swap_a);
         *self = Core {
             settings: self.settings,
-            pan: self.pan,
+            stick: self.stick,
             map: (self.settings.swap_triggers, self.settings.swap_a),
             prev: pad.buttons,
             lt_down: pad.lt > RELEASE,
@@ -546,10 +569,9 @@ impl Core {
         }
         self.rs_alone &= pad.buttons & btn::BACK == 0;
         if released & btn::RS != 0 && std::mem::take(&mut self.rs_alone) && pointing {
-            self.pan = !self.pan;
+            self.stick = self.stick.next();
         }
-        let pan = self.pan && pointing;
-        let by_keys = pan && !self.settings.drag;
+        let by_keys = pointing && self.stick == Stick::Arrows;
         self.stick_keys = if by_keys { arrows_at(pad.rs, self.stick_keys) } else { 0 };
         let wanted = pad.buttons | self.stick_keys;
         for (i, (bit, key)) in ARROWS.into_iter().enumerate() {
@@ -570,7 +592,7 @@ impl Core {
             }
         }
         // dragging has ended: the pointer goes back to where it was
-        let dragging = pan && self.settings.drag && self.hook.is_none() && curve(pad.rs, 1.0) != (0.0, 0.0);
+        let dragging = pointing && self.stick == Stick::Drag && self.hook.is_none() && curve(pad.rs, 1.0) != (0.0, 0.0);
         if !dragging && let Some(start) = self.grab.take() {
             self.mouse(&mut out, Mouse::Middle, false);
             out.push(Action::MoveTo(start.0, start.1));
@@ -733,7 +755,7 @@ impl Core {
         // the map follows the pointer, so that it moves the other way than the stick
         let rs = curve(pad.rs, 2.0);
         let mut target = target;
-        if self.pan && self.settings.drag && self.hook.is_none() && rs != (0.0, 0.0) {
+        if self.stick == Stick::Drag && self.hook.is_none() && rs != (0.0, 0.0) {
             if self.grab.is_none() && self.held.is_empty() {
                 self.grab = Some(pos);
                 self.at_edge = false;
@@ -759,7 +781,7 @@ impl Core {
             out.push(Action::MoveTo(target.0, target.1));
         }
 
-        let wheel = if self.pan { (0.0, 0.0) } else { rs };
+        let wheel = if self.stick == Stick::Scroll { rs } else { (0.0, 0.0) };
         let zoom = wheel != (0.0, 0.0) && (self.once | self.locked) & mods::CTRL != 0;
         if zoom != self.wheel_ctrl {
             self.wheel_ctrl = zoom;
@@ -1185,7 +1207,7 @@ mod tests {
         let up = Pad { rs: (0.0, -1.0), ..pad() };
         assert!(matches!(run(&mut c, up, 1, &mut at)[..], [Action::Scroll(..)]));
         click_rs(&mut c, &mut at);
-        assert!(c.pan());
+        assert_eq!(c.stick(), Stick::Arrows);
         let hold = Action::Hold;
         assert_eq!(run(&mut c, up, 10, &mut at), [hold(Key::Up, true)]);
         // to a diagonal, with the left stick free for the pointer
@@ -1194,21 +1216,22 @@ mod tests {
         assert!(at.0 > 550.0 && at.1 == 500.0);
         let sent = run(&mut c, pad(), 5, &mut at);
         assert_eq!(sent, [hold(Key::Up, false), hold(Key::Right, false)]);
-        // a pause keeps the mode, Back with the click is not a click, another click ends it
+        // a pause keeps the mode, Back with the click is not a click, another click goes on
         c.release(&pad());
         run(&mut c, Pad { buttons: btn::BACK, ..pad() }, 2, &mut at);
         run(&mut c, Pad { buttons: btn::BACK | btn::RS, ..pad() }, 2, &mut at);
         run(&mut c, pad(), 2, &mut at);
-        assert!(c.pan());
+        assert_eq!(c.stick(), Stick::Arrows);
         click_rs(&mut c, &mut at);
-        assert!(!c.pan());
+        assert_eq!(c.stick(), Stick::Drag);
+        click_rs(&mut c, &mut at);
+        assert_eq!(c.stick(), Stick::Scroll);
     }
 
     #[test]
     fn right_stick_drags_maps() {
         let (mut c, mut at) = (Core::default(), (500.0, 500.0));
-        c.configure(Settings { drag: true, ..Settings::default() });
-        click_rs(&mut c, &mut at);
+        c.set_stick(Stick::Drag);
         let right = Pad { rs: (1.0, 0.0), ..pad() };
         let (down, up) = (Action::Button(Mouse::Middle, true), Action::Button(Mouse::Middle, false));
         let sent = run(&mut c, right, 20, &mut at);
