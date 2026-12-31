@@ -28,6 +28,7 @@ const UPDATE: u32 = 32;
 const TRIGGERS: u32 = 64;
 const SWAP_A: u32 = 128;
 const COMBO: u32 = 256;
+const DRAG: u32 = 512;
 
 unsafe extern "C" fn on_click(which: *mut c_void, _entry: *mut SDL_TrayEntry) {
     CLICKED.fetch_or(which as usize as u32, Ordering::Relaxed);
@@ -38,8 +39,8 @@ pub struct Tray {
     status: *mut SDL_TrayEntry,
     pause: *mut SDL_TrayEntry,
     login: *mut SDL_TrayEntry,
-    /// In the order of the constants: triggers, A, combo.
-    settings: [*mut SDL_TrayEntry; 3],
+    /// In the order of the constants: triggers, A, combo, drag.
+    settings: [*mut SDL_TrayEntry; 4],
     settings_shown: Settings,
     check: *mut SDL_TrayEntry,
     update: *mut SDL_TrayEntry,
@@ -63,7 +64,7 @@ impl Tray {
                 status: null_mut(),
                 pause: null_mut(),
                 login: null_mut(),
-                settings: [null_mut(); 3],
+                settings: [null_mut(); 4],
                 settings_shown: Settings::default(),
                 check: null_mut(),
                 update: null_mut(),
@@ -95,6 +96,7 @@ impl Tray {
                 add(c"Swap LT and RT", SDL_TRAYENTRY_CHECKBOX, TRIGGERS),
                 add(c"Swap A and the left click trigger", SDL_TRAYENTRY_CHECKBOX, SWAP_A),
                 add(c"Pause with View + right stick click", SDL_TRAYENTRY_CHECKBOX, COMBO),
+                add(c"Right stick moves maps by middle button drag", SDL_TRAYENTRY_CHECKBOX, DRAG),
             ];
             tray.login = add(c"Start at login", SDL_TRAYENTRY_CHECKBOX, LOGIN);
             tray.check = add(c"Check for updates", SDL_TRAYENTRY_BUTTON, CHECK);
@@ -135,12 +137,13 @@ impl Tray {
         if clicked & QUIT != 0 {
             return Some(Click::Quit);
         }
-        if clicked & (TRIGGERS | SWAP_A | COMBO) != 0 {
+        if clicked & (TRIGGERS | SWAP_A | COMBO | DRAG) != 0 {
             let now = self.settings_shown;
             return Some(Click::Settings(Settings {
                 swap_triggers: now.swap_triggers ^ (clicked & TRIGGERS != 0),
                 swap_a: now.swap_a ^ (clicked & SWAP_A != 0),
                 other_combo: now.other_combo ^ (clicked & COMBO != 0),
+                drag: now.drag ^ (clicked & DRAG != 0),
             }));
         }
         if clicked & CHECK != 0 {
@@ -161,7 +164,7 @@ impl Tray {
             return;
         }
         self.settings_shown = s;
-        for (entry, on) in self.settings.into_iter().zip([s.swap_triggers, s.swap_a, s.other_combo]) {
+        for (entry, on) in self.settings.into_iter().zip([s.swap_triggers, s.swap_a, s.other_combo, s.drag]) {
             if !entry.is_null() {
                 unsafe { SDL_SetTrayEntryChecked(entry, on) };
             }

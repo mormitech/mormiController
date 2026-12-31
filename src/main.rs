@@ -71,6 +71,9 @@ pub struct App {
     typed: String,
     /// Keys that arrived there, with the modifiers, and requests to close it.
     keys: Vec<(u32, u16)>,
+    /// Keys let go of there, and what the middle button did.
+    keys_up: Vec<u32>,
+    middle: Vec<bool>,
     closed: u32,
 }
 
@@ -130,6 +133,8 @@ impl App {
             quit: false,
             typed: String::new(),
             keys: Vec::new(),
+            keys_up: Vec::new(),
+            middle: Vec::new(),
             closed: 0,
         })
     }
@@ -147,6 +152,12 @@ impl App {
                 }
             } else if kind == SDL_EVENT_KEY_DOWN {
                 self.keys.push((e.key.key.0, e.key.r#mod.0));
+            } else if kind == SDL_EVENT_KEY_UP {
+                self.keys_up.push(e.key.key.0);
+            } else if kind == SDL_EVENT_MOUSE_BUTTON_DOWN || kind == SDL_EVENT_MOUSE_BUTTON_UP {
+                if i32::from(e.button.button) == 2 {
+                    self.middle.push(kind == SDL_EVENT_MOUSE_BUTTON_DOWN);
+                }
             } else if kind == SDL_EVENT_WINDOW_CLOSE_REQUESTED {
                 self.closed += 1;
             } else if kind == SDL_EVENT_TEXT_INPUT {
@@ -272,7 +283,17 @@ impl App {
         unsafe { SDL_GetGlobalMouseState(&mut cursor.0, &mut cursor.1) };
         let (screen, scale) = display_at(cursor);
         if self.active && self.pad.connected() {
-            for action in self.core.step(&pad, dt, cursor, scale) {
+            let pan = self.core.pan();
+            let actions = self.core.step(&pad, dt, cursor, scale);
+            if self.core.pan() != pan {
+                let text = match (pan, self.settings.drag) {
+                    (true, _) => "Right stick: scroll",
+                    (false, false) => "Right stick: map (arrow keys)",
+                    (false, true) => "Right stick: map (drag)",
+                };
+                self.news = Some((text, Instant::now()));
+            }
+            for action in actions {
                 let action = match action {
                     Action::MoveTo(x, y) => {
                         let inside = keep_on_screen((x, y));

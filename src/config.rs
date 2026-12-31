@@ -18,12 +18,12 @@ fn file() -> Option<PathBuf> {
 
 fn parse(text: &str) -> Settings {
     let on = |name: &str| text.lines().any(|l| l.trim() == format!("{name}=1"));
-    Settings { swap_triggers: on("swap_triggers"), swap_a: on("swap_a"), other_combo: on("other_combo") }
+    Settings { swap_triggers: on("swap_triggers"), swap_a: on("swap_a"), other_combo: on("other_combo"), drag: on("drag") }
 }
 
 fn print(s: &Settings) -> String {
     let n = |b: bool| b as u8;
-    format!("swap_triggers={}\nswap_a={}\nother_combo={}\n", n(s.swap_triggers), n(s.swap_a), n(s.other_combo))
+    format!("swap_triggers={}\nswap_a={}\nother_combo={}\ndrag={}\n", n(s.swap_triggers), n(s.swap_a), n(s.other_combo), n(s.drag))
 }
 
 pub fn load() -> Settings {
@@ -45,8 +45,8 @@ mod tests {
     fn settings_survive() {
         for s in [
             Settings::default(),
-            Settings { swap_triggers: true, swap_a: false, other_combo: true },
-            Settings { swap_triggers: false, swap_a: true, other_combo: false },
+            Settings { swap_triggers: true, swap_a: false, other_combo: true, drag: false },
+            Settings { swap_triggers: false, swap_a: true, other_combo: false, drag: true },
         ] {
             assert_eq!(parse(&print(&s)), s);
         }

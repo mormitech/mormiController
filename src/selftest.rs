@@ -1,7 +1,7 @@
 //! Drives the real pointer and types real text with a virtual controller, through the same
 //! path a real one takes. It takes about ten seconds and moves your pointer.
 
-use crate::core::{View, group_at};
+use crate::core::{Action, Settings, View, group_at};
 use crate::{App, platform, sdl_error};
 use sdl3_sys::everything::*;
 #[cfg(not(target_os = "linux"))]
@@ -270,6 +270,53 @@ pub fn run() -> Result<(), String> {
         t.check("keyboard closes", t.app.core.view() == View::Hidden, String::new());
     } else {
         println!("skip typing: the test window did not get the focus");
+    }
+
+    // arrow keys stay down, from the D-pad and from the right stick
+    if focus(window) {
+        let count = |t: &Test, key: SDL_Keycode| {
+            let downs = t.app.keys.iter().filter(|(k, _)| *k == key.0).count();
+            (downs, t.app.keys_up.iter().filter(|k| **k == key.0).count())
+        };
+        t.app.keys.clear();
+        t.app.keys_up.clear();
+        t.button(SDL_GAMEPAD_BUTTON_DPAD_DOWN, true);
+        t.run(1100);
+        let held = count(&t, SDLK_DOWN);
+        t.button(SDL_GAMEPAD_BUTTON_DPAD_DOWN, false);
+        t.run(100);
+        let ok = held.0 > 3 && held.1 <= 1 && t.app.keys_up.last() == Some(&SDLK_DOWN.0);
+        // X11 reports repeats as up and down pairs, SDL joins them again
+        t.check("D-pad holds the arrow key", ok, format!("{held:?} -> {:?}", count(&t, SDLK_DOWN)));
+        t.tap(SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+        t.axis(SDL_GAMEPAD_AXIS_RIGHTX, 0.8);
+        t.axis(SDL_GAMEPAD_AXIS_RIGHTY, -0.8);
+        t.run(300);
+        let held = (count(&t, SDLK_UP), count(&t, SDLK_RIGHT));
+        t.axis(SDL_GAMEPAD_AXIS_RIGHTX, 0.0);
+        t.axis(SDL_GAMEPAD_AXIS_RIGHTY, 0.0);
+        t.run(100);
+        let ok = held == ((1, 0), (1, 0)) && count(&t, SDLK_UP).1 == 1 && count(&t, SDLK_RIGHT).1 == 1;
+        t.check("right stick holds two arrow keys", ok, format!("{held:?}"));
+        // the same by dragging; the pointer is in the test window
+        t.app.configure(Settings { drag: true, ..Settings::default() });
+        let mut place = (0, 0);
+        unsafe { SDL_GetWindowPosition(window, &mut place.0, &mut place.1) };
+        let start = (place.0 as f32 + 300.0, place.1 as f32 + 60.0);
+        t.app.out.send(&Action::MoveTo(start.0, start.1));
+        t.run(100);
+        t.app.middle.clear();
+        t.axis(SDL_GAMEPAD_AXIS_RIGHTX, 1.0);
+        t.run(150);
+        let there = cursor();
+        t.axis(SDL_GAMEPAD_AXIS_RIGHTX, 0.0);
+        t.run(150);
+        let ok = there.0 < start.0 - 40.0 && near(cursor(), start) && t.app.middle == [true, false];
+        let detail = format!("{start:?} -> {there:?} -> {:?}, {:?}", cursor(), t.app.middle);
+        t.check("right stick drags with the middle button", ok, detail);
+        t.app.configure(Settings::default());
+        t.tap(SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+        t.check("right stick scrolls again", !t.app.core.pan(), String::new());
     }
 
     // the shortcut roster

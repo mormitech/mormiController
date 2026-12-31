@@ -51,6 +51,27 @@ fn hold(vk: u16, scan: u16, flags: u32, down: bool) {
     unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
 }
 
+/// The virtual key, the scan code (games read that one) and the flags.
+fn code(k: Key) -> (u16, u16, u32) {
+    let (vk, flags) = match k {
+        Key::Enter => (VK_RETURN, 0),
+        Key::Escape => (VK_ESCAPE, 0),
+        Key::Backspace => (VK_BACK, 0),
+        Key::Up => (VK_UP, KEYEVENTF_EXTENDEDKEY),
+        Key::Down => (VK_DOWN, KEYEVENTF_EXTENDEDKEY),
+        Key::Left => (VK_LEFT, KEYEVENTF_EXTENDEDKEY),
+        Key::Right => (VK_RIGHT, KEYEVENTF_EXTENDEDKEY),
+        Key::Tab => (VK_TAB, 0),
+        Key::Delete => (VK_DELETE, KEYEVENTF_EXTENDEDKEY),
+        Key::Home => (VK_HOME, KEYEVENTF_EXTENDEDKEY),
+        Key::End => (VK_END, KEYEVENTF_EXTENDEDKEY),
+        Key::PageUp => (VK_PRIOR, KEYEVENTF_EXTENDEDKEY),
+        Key::PageDown => (VK_NEXT, KEYEVENTF_EXTENDEDKEY),
+        Key::F(n) => (VK_F1 + n as u16 - 1, 0),
+    };
+    (vk, unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16, flags)
+}
+
 fn alt(down: bool) {
     hold(VK_LMENU, 0x38, 0, down);
 }
@@ -155,25 +176,13 @@ impl Output {
                 self.mods = if down { self.mods | bits } else { self.mods & !bits };
                 self.used = false;
             }
+            Action::Hold(k, down) => {
+                let (vk, scan, flags) = code(k);
+                hold(vk, scan, flags, down);
+            }
             Action::Tap(k) => {
                 self.used = true;
-                let (vk, flags) = match k {
-                    Key::Enter => (VK_RETURN, 0),
-                    Key::Escape => (VK_ESCAPE, 0),
-                    Key::Backspace => (VK_BACK, 0),
-                    Key::Up => (VK_UP, KEYEVENTF_EXTENDEDKEY),
-                    Key::Down => (VK_DOWN, KEYEVENTF_EXTENDEDKEY),
-                    Key::Left => (VK_LEFT, KEYEVENTF_EXTENDEDKEY),
-                    Key::Right => (VK_RIGHT, KEYEVENTF_EXTENDEDKEY),
-                    Key::Tab => (VK_TAB, 0),
-                    Key::Delete => (VK_DELETE, KEYEVENTF_EXTENDEDKEY),
-                    Key::Home => (VK_HOME, KEYEVENTF_EXTENDEDKEY),
-                    Key::End => (VK_END, KEYEVENTF_EXTENDEDKEY),
-                    Key::PageUp => (VK_PRIOR, KEYEVENTF_EXTENDEDKEY),
-                    Key::PageDown => (VK_NEXT, KEYEVENTF_EXTENDEDKEY),
-                    Key::F(n) => (VK_F1 + n as u16 - 1, 0),
-                };
-                let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+                let (vk, scan, flags) = code(k);
                 key(vk, scan, flags);
             }
             Action::Switcher(open) => {
