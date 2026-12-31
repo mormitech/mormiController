@@ -3,7 +3,7 @@
 Use your computer with a game controller: move the pointer, click, scroll and type from the
 sofa. Free and open source, for **Windows, macOS and Linux**.
 
-Status: **0.6, a proof of concept.** There is a Windows installer; on macOS and Linux build it
+Status: **0.7, a proof of concept.** There is a Windows installer; on macOS and Linux build it
 yourself for now. See [PLAN.md](PLAN.md) for where this is going.
 
 ## Download
@@ -27,7 +27,7 @@ Names as on an Xbox controller.
 | A / B / X / Y | Enter / Esc / right click / middle click | the four letters of the group; with the stick at rest A is Enter, B closes, X deletes |
 | RT | left click, hold to drag | space |
 | LT | **hook** | Shift |
-| LB, hold | **shortcuts** | shortcuts; a tap deletes |
+| LB, hold | **shortcuts**, with RT more keys | the same; a tap deletes |
 | RB | hold to point with the gyroscope | digits, symbols, accents |
 | Right stick | scroll, arrow keys or drag the view | |
 | Right stick click | choose which of the three | |
@@ -64,12 +64,19 @@ so a click goes on to the next way, and a message shows which one is on:
 
 The choice is remembered for each program, and the left stick moves the pointer all the while.
 
-**The shortcuts.** Hold LB, tilt the stick towards a group and press a button: F1 to F12, copy and
-paste, Home and End, or minimize, maximize, full screen and close for the window in front. Ctrl, Shift,
-Alt and the Windows key hold until the next key or click; press one twice and it stays until you press
-it again. For Ctrl + S: hold LB, choose Ctrl, let go, open the keyboard, press S.
+**The shortcuts.** Hold LB, tilt the stick towards a group and press a button: F1 to F12, Tab, Space,
+Enter, Esc, Backspace, Insert, Delete, Caps Lock, Home, End, Page up and down, or minimize, maximize,
+full screen and close for the window in front. Ctrl, Shift, Alt and the Windows key hold until the next
+key or click; press one twice and it stays until you press it again. For Ctrl + S: hold LB, choose Ctrl,
+let go, open the keyboard, press S.
 
 ![The shortcuts](docs/roster.png)
+
+**More keys.** Hold RT (or LT) together with LB for the second set: play, pause, stop, previous, next
+and the volume; cut, copy, paste, undo, redo and select all; Print Screen, Pause, Num Lock, Scroll Lock
+and the menu key; and `[ ] { } < > \ | $ ^ * ~ ` €`.
+
+![More keys](docs/roster-more.png)
 
 **The window switcher.** It is the system's own and stays open until you choose: D-pad to move, Back
 or A to go there, or click a window with the pointer. B cancels. The stick and the hook move the pointer as usual.

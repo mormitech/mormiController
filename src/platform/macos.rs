@@ -32,6 +32,52 @@ pub struct Output {
     key_down: Option<u16>,
 }
 
+/// A point as the system's event maker takes it.
+#[repr(C)]
+struct NoPlace(f64, f64);
+
+unsafe impl objc2::encode::Encode for NoPlace {
+    const ENCODING: objc2::encode::Encoding =
+        objc2::encode::Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+}
+
+/// The `CGEvent` inside an `NSEvent`.
+#[repr(C)]
+struct Posted([u8; 0]);
+
+unsafe impl objc2::encode::RefEncode for Posted {
+    const ENCODING_REF: objc2::encode::Encoding =
+        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__CGEvent", &[]));
+}
+
+/// The media keys are system events, not keyboard ones. A Mac has no stop: that plays and pauses.
+fn media(k: Key) -> bool {
+    let key: isize = match k {
+        Key::VolumeUp => 0,
+        Key::VolumeDown => 1,
+        Key::Mute => 7,
+        Key::PlayPause | Key::Stop => 16,
+        Key::Next => 17,
+        Key::Previous => 18,
+        _ => return false,
+    };
+    for state in [0xa_isize, 0xb] {
+        unsafe {
+            let flags = (state as usize) << 8;
+            let data = (key << 16) | (state << 8);
+            let event: *mut AnyObject = msg_send![class!(NSEvent),
+                otherEventWithType: 14usize, location: NoPlace(0., 0.), modifierFlags: flags,
+                timestamp: 0.0f64, windowNumber: 0isize, context: std::ptr::null_mut::<AnyObject>(),
+                subtype: 8i16, data1: data, data2: -1isize];
+            if !event.is_null() {
+                let cg: *const Posted = msg_send![event, CGEvent];
+                CGEventPost(0, cg.cast());
+            }
+        }
+    }
+    true
+}
+
 fn code(k: Key) -> u16 {
     match k {
         Key::Enter => 36,
@@ -48,6 +94,18 @@ fn code(k: Key) -> u16 {
         Key::PageUp => 116,
         Key::PageDown => 121,
         Key::F(n) => [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111][n as usize - 1],
+        Key::Space => 49,
+        Key::Insert => 114,
+        Key::CapsLock => 57,
+        Key::NumLock => 71,
+        // where Apple's full keyboards have them
+        Key::PrintScreen => 105,
+        Key::ScrollLock => 107,
+        Key::Pause => 113,
+        Key::Menu => 110,
+        // not keys to a Mac: see `media`
+        Key::PlayPause | Key::Stop | Key::Previous | Key::Next => 0,
+        Key::Mute | Key::VolumeUp | Key::VolumeDown => 0,
     }
 }
 
@@ -168,6 +226,7 @@ impl Output {
                     e.post(CGEventTapLocation::HID);
                 }
             }
+            Action::Tap(k) if media(k) => {}
             Action::Tap(k) => {
                 let code = code(k);
                 self.key(code, true);
@@ -275,6 +334,7 @@ fn window(op: WindowOp) {
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
+    fn CGEventPost(tap: u32, event: *const std::ffi::c_void);
     fn CGPreflightPostEventAccess() -> bool;
     fn CGRequestPostEventAccess() -> bool;
 }

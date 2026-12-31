@@ -357,11 +357,24 @@ pub fn run() -> Result<(), String> {
         t.run(200);
         let keys = format!("{:x?}", t.app.keys);
         t.check("roster: F5", has(&t, SDLK_F5, SDL_KMOD_NONE), keys);
-        t.choose((-d, d), y);
+        // the clipboard keys are in the second roster, under a trigger
+        t.trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0);
+        t.choose((1.0, 0.0), y);
+        t.trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.0);
         t.run(200);
         let ok = has(&t, SDLK_C, main) && t.app.typed.is_empty();
         let keys = format!("{:x?}", t.app.keys);
         t.check("roster: copy", ok, keys);
+        t.app.keys.clear();
+        t.choose((-1.0, 0.0), x); // Insert
+        t.trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0);
+        t.choose((-d, d), b); // ]
+        t.trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.0);
+        t.run(200);
+        let ok = has(&t, SDLK_INSERT, SDL_KMOD_NONE) && t.app.typed == "]";
+        let detail = format!("{:x?}, typed {:?}", t.app.keys, t.app.typed);
+        t.check("roster: Insert, and ] from the second one", ok, detail);
+        t.app.typed.clear();
         // Ctrl for one key: the first d is a shortcut, the second is text
         t.app.keys.clear();
         t.choose((0.0, 1.0), x);
@@ -399,6 +412,9 @@ pub fn run() -> Result<(), String> {
         t.button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true);
         t.left(-d, d);
         t.run(1000);
+        t.trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0);
+        t.run(1000); // and at the second one
+        t.trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.0);
         t.button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false);
         t.run(700); // and at the blue ring
         t.left(0.0, 0.0);

@@ -54,6 +54,21 @@ fn code(k: Key) -> u32 {
         Key::PageUp => 0xff55,
         Key::PageDown => 0xff56,
         Key::F(n) => 0xffbe + n as u32 - 1,
+        Key::Space => 0x20,
+        Key::Insert => 0xff63,
+        Key::CapsLock => 0xffe5,
+        Key::NumLock => 0xff7f,
+        Key::ScrollLock => 0xff14,
+        Key::Pause => 0xff13,
+        Key::PrintScreen => 0xff61,
+        Key::Menu => 0xff67,
+        Key::PlayPause => 0x1008_ff14,
+        Key::Stop => 0x1008_ff15,
+        Key::Previous => 0x1008_ff16,
+        Key::Next => 0x1008_ff17,
+        Key::Mute => 0x1008_ff12,
+        Key::VolumeUp => 0x1008_ff13,
+        Key::VolumeDown => 0x1008_ff11,
     }
 }
 

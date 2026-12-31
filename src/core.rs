@@ -66,6 +66,27 @@ pub enum Key {
     PageDown,
     /// F1 to F12
     F(u8),
+    Space,
+    Insert,
+    CapsLock,
+    NumLock,
+    ScrollLock,
+    Pause,
+    PrintScreen,
+    /// The context menu key.
+    Menu,
+    PlayPause,
+    Stop,
+    Previous,
+    Next,
+    Mute,
+    VolumeUp,
+    VolumeDown,
+}
+
+/// These go on while their roster button is held.
+fn repeats(k: Key) -> bool {
+    matches!(k, Key::Space | Key::Backspace | Key::Delete | Key::VolumeUp | Key::VolumeDown)
 }
 
 /// What can be done to the window in front.
@@ -137,7 +158,7 @@ pub enum View {
     Hook { anchor: (f32, f32) },
     Keyboard { group: Option<usize>, shift: bool, symbols: bool, swapped: bool },
     /// Shortcuts; `once` and `locked` are the modifiers that are on.
-    Roster { group: Option<usize>, once: u8, locked: u8 },
+    Roster { group: Option<usize>, once: u8, locked: u8, more: bool },
     /// The stick is tilted but does nothing until it is let go.
     Frozen { at: (f32, f32) },
 }
@@ -152,6 +173,8 @@ pub enum Item {
     Key(Key),
     /// A letter with modifiers
     Combo(char, u8),
+    /// A character, typed
+    Char(char),
     Mod(u8),
     Window(WindowOp),
 }
@@ -189,16 +212,16 @@ pub const ROSTER: [[(&str, Item); 4]; GROUPS] = [
         (SUPER_NAME, Item::Mod(mods::SUPER)),
     ],
     [
-        ("Cut", Item::Combo('x', mods::MAIN)),
-        ("Copy", Item::Combo('c', mods::MAIN)),
-        ("Undo", Item::Combo('z', mods::MAIN)),
-        ("Paste", Item::Combo('v', mods::MAIN)),
+        ("Tab", Item::Key(Key::Tab)),
+        ("Space", Item::Key(Key::Space)),
+        ("Esc", Item::Key(Key::Escape)),
+        ("Enter", Item::Key(Key::Enter)),
     ],
     [
-        ("Tab", Item::Key(Key::Tab)),
-        ("Select all", Item::Combo('a', mods::MAIN)),
+        ("Ins", Item::Key(Key::Insert)),
+        ("Backspace", Item::Key(Key::Backspace)),
         ("Del", Item::Key(Key::Delete)),
-        ("Redo", REDO),
+        ("Caps Lock", Item::Key(Key::CapsLock)),
     ],
     [
         ("Home", Item::Key(Key::Home)),
@@ -206,6 +229,39 @@ pub const ROSTER: [[(&str, Item); 4]; GROUPS] = [
         ("End", Item::Key(Key::End)),
         ("Page down", Item::Key(Key::PageDown)),
     ],
+];
+
+/// The second roster: LB with a trigger held. Media keys, editing shortcuts, the rest of the keys
+/// and the characters that the keyboard does not have.
+pub const MORE: [[(&str, Item); 4]; GROUPS] = [
+    [
+        ("Prev", Item::Key(Key::Previous)),
+        ("Play / Pause", Item::Key(Key::PlayPause)),
+        ("Next", Item::Key(Key::Next)),
+        ("Stop", Item::Key(Key::Stop)),
+    ],
+    [
+        ("Mute", Item::Key(Key::Mute)),
+        ("Volume up", Item::Key(Key::VolumeUp)),
+        ("Menu", Item::Key(Key::Menu)),
+        ("Volume down", Item::Key(Key::VolumeDown)),
+    ],
+    [
+        ("Cut", Item::Combo('x', mods::MAIN)),
+        ("Copy", Item::Combo('c', mods::MAIN)),
+        ("Undo", Item::Combo('z', mods::MAIN)),
+        ("Paste", Item::Combo('v', mods::MAIN)),
+    ],
+    [("€", Item::Char('€')), ("Select all", Item::Combo('a', mods::MAIN)), ("`", Item::Char('`')), ("Redo", REDO)],
+    [
+        ("PrtSc", Item::Key(Key::PrintScreen)),
+        ("Num Lock", Item::Key(Key::NumLock)),
+        ("Pause", Item::Key(Key::Pause)),
+        ("Scroll Lock", Item::Key(Key::ScrollLock)),
+    ],
+    [("[", Item::Char('[')), ("{", Item::Char('{')), ("]", Item::Char(']')), ("}", Item::Char('}'))],
+    [("<", Item::Char('<')), ("\\", Item::Char('\\')), (">", Item::Char('>')), ("|", Item::Char('|'))],
+    [("$", Item::Char('$')), ("^", Item::Char('^')), ("*", Item::Char('*')), ("~", Item::Char('~'))],
 ];
 
 /// The names of the modifiers in `bits`.
@@ -303,8 +359,13 @@ struct Hook {
 /// LB is held.
 struct Roster {
     held: f32,
-    /// The stick pointed at something, so this is not a tap.
+    /// The stick pointed at something or a trigger was pulled, so this is not a tap.
     used: bool,
+    /// A trigger is held: the second roster.
+    more: bool,
+    /// The face button of a key that repeats, while it is held.
+    again: Option<(u32, Key)>,
+    repeat: Repeat,
 }
 
 #[derive(Default)]
@@ -388,7 +449,8 @@ impl Core {
         if let Some(h) = &self.hook {
             View::Hook { anchor: h.anchor }
         } else if self.roster.as_ref().is_some_and(|r| r.used || r.held > TAP || !self.keyboard) {
-            View::Roster { group: self.group, once: self.once, locked: self.locked }
+            let more = self.roster.as_ref().is_some_and(|r| r.more);
+            View::Roster { group: self.group, once: self.once, locked: self.locked, more }
         } else if self.keyboard && !self.switcher {
             View::Keyboard {
                 group: self.group,
@@ -557,7 +619,7 @@ impl Core {
         }
         if pressed & btn::LB != 0 && !self.switcher {
             self.hook = None;
-            self.roster = Some(Roster { held: 0.0, used: false });
+            self.roster = Some(Roster { held: 0.0, used: false, more: false, again: None, repeat: Repeat::default() });
         }
         if pressed & btn::LS != 0 && !self.switcher && self.roster.is_none() {
             self.keyboard = !self.keyboard;
@@ -644,7 +706,10 @@ impl Core {
         self.group = group_at(pad.ls);
         let Some(r) = &mut self.roster else { return };
         r.held += dt;
-        r.used |= self.group.is_some();
+        // either trigger, so that it does not matter whether they are swapped
+        r.more = self.lt_down || self.rt_down;
+        r.used |= r.more || self.group.is_some();
+        let (more, again) = (r.more, r.again);
         if pad.buttons & btn::LB == 0 {
             let tap = !r.used && r.held <= TAP;
             self.roster = None;
@@ -655,13 +720,31 @@ impl Core {
             }
             return;
         }
+        // a held button goes on even when the stick has moved off the group
+        let again = again.filter(|a| pad.buttons & a.0 != 0);
+        r.again = again;
+        if r.repeat.step(again.is_some(), dt)
+            && r.repeat.held > REPEAT_DELAY
+            && let Some((_, key)) = again
+        {
+            self.press(out, Action::Tap(key));
+        }
         let Some(group) = self.group else { return };
         for (i, bit) in FACE.into_iter().enumerate() {
             if pressed & bit == 0 {
                 continue;
             }
-            match ROSTER[group][i].1 {
-                Item::Key(k) => self.press(out, Action::Tap(k)),
+            match if more { MORE } else { ROSTER }[group][i].1 {
+                Item::Key(k) => {
+                    self.press(out, Action::Tap(k));
+                    if let Some(r) = &mut self.roster
+                        && repeats(k)
+                    {
+                        (r.again, r.repeat) = (Some((bit, k)), Repeat::default());
+                        r.repeat.step(true, 0.0); // the press itself has been sent
+                    }
+                }
+                Item::Char(c) => self.press(out, Action::Char(c)),
                 Item::Combo(c, with) => {
                     self.once = 0;
                     out.extend([Action::Mods(with, true), Action::Char(c), Action::Mods(with, false)]);
@@ -960,8 +1043,13 @@ mod tests {
 
     /// Presses a roster button: LB, tilt, button.
     fn choose(c: &mut Core, group: usize, face: u32, at: &mut (f32, f32)) -> Vec<Action> {
+        choose_with(c, 0.0, group, face, at)
+    }
+
+    /// With the trigger pulled it is the second roster.
+    fn choose_with(c: &mut Core, rt: f32, group: usize, face: u32, at: &mut (f32, f32)) -> Vec<Action> {
         let (sin, cos) = (group as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-        let lb = Pad { ls: (sin, -cos), buttons: btn::LB, ..pad() };
+        let lb = Pad { ls: (sin, -cos), buttons: btn::LB, rt, ..pad() };
         let mut sent = run(c, lb, 3, at);
         assert!(matches!(c.view(), View::Roster { group: Some(g), .. } if g == group));
         sent.extend(run(c, Pad { buttons: btn::LB | face, ..lb }, 3, at));
@@ -976,7 +1064,7 @@ mod tests {
         assert_eq!(choose(&mut c, 2, btn::X, &mut at), [Action::Tap(Key::F(5))]);
         assert_eq!(choose(&mut c, 0, btn::B, &mut at), [Action::Window(WindowOp::Close)]);
         let (on, off) = (Action::Mods(mods::MAIN, true), Action::Mods(mods::MAIN, false));
-        assert_eq!(choose(&mut c, 5, btn::Y, &mut at), [on, ch('c'), off]);
+        assert_eq!(choose_with(&mut c, 1.0, 2, btn::Y, &mut at), [on, ch('c'), off]);
         assert_eq!(at, (500.0, 500.0), "the stick chooses, the pointer stays");
         // still tilted when LB is let go: frozen
         let right = Pad { ls: (1.0, 0.0), ..pad() };
@@ -984,6 +1072,34 @@ mod tests {
         run(&mut c, right, 20, &mut at);
         assert_eq!((at, c.view()), ((500.0, 500.0), View::Frozen { at }));
         run(&mut c, pad(), 2, &mut at);
+    }
+
+    #[test]
+    fn a_trigger_with_lb_shows_more_keys() {
+        let (mut c, mut at) = (Core::default(), (500.0, 500.0));
+        let tap = |k| Action::Tap(k);
+        assert_eq!(choose_with(&mut c, 1.0, 0, btn::Y, &mut at), [tap(Key::PlayPause)], "and no click");
+        assert_eq!(choose(&mut c, 5, btn::Y, &mut at), [tap(Key::Space)]);
+        assert_eq!(choose_with(&mut c, 1.0, 5, btn::B, &mut at), [Action::Char(']')]);
+        // LT does the same, and starts no hook
+        let lb = Pad { buttons: btn::LB, lt: 1.0, ls: (0.0, -1.0), ..pad() };
+        run(&mut c, lb, 3, &mut at);
+        assert!(matches!(c.view(), View::Roster { more: true, .. }));
+        run(&mut c, pad(), 3, &mut at);
+        assert_eq!(c.view(), View::Hidden);
+        // Backspace goes on while its button is held; Play does not
+        let held = Pad { buttons: btn::LB | btn::Y, ls: (-(0.5_f32.sqrt()), 0.5_f32.sqrt()), ..pad() };
+        let (x, y) = (-1.0, 0.0); // group 6, to the left
+        let held = Pad { ls: (x, y), ..held };
+        run(&mut c, Pad { buttons: btn::LB, ..held }, 2, &mut at);
+        let sent = run(&mut c, held, 100, &mut at);
+        assert!(sent.len() > 3 && sent.iter().all(|a| *a == tap(Key::Backspace)), "{sent:?}");
+        assert_eq!(run(&mut c, Pad { buttons: btn::LB, ..held }, 100, &mut at), []);
+        run(&mut c, pad(), 3, &mut at);
+        let play = Pad { buttons: btn::LB, ls: (0.0, -1.0), lt: 1.0, ..pad() };
+        run(&mut c, play, 2, &mut at);
+        let sent = run(&mut c, Pad { buttons: btn::LB | btn::Y, ..play }, 100, &mut at);
+        assert_eq!(sent, [tap(Key::PlayPause)]);
     }
 
     #[test]
